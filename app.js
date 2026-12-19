@@ -2,6 +2,17 @@ const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0eke
 const STORAGE_KEY = 'mymoney_live_v2';
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
+const API_KEY_STORAGE = 'mymoney_api_key_v1';
+
+function getApiKey(forcePrompt = false) {
+  let key = localStorage.getItem(API_KEY_STORAGE) || '';
+  if (!key || forcePrompt) {
+    key = (window.prompt('Enter MyMoney Secret Key:') || '').trim();
+    if (key) localStorage.setItem(API_KEY_STORAGE, key);
+  }
+  return key;
+}
+
 // Official Indian Credit Card MITC / Key Fact Sheet rates (editable in app where applicable)
 const CARD_RATES = {
   axis_flipkart: { monthlyRate: 3.60, annualLabel: '52.86% p.a.', madPct: 2, minMad: 100, emiRateAnnual: 16, gstPct: 18 },
@@ -1191,6 +1202,7 @@ async function pushStateToSheet() {
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
+        key: getApiKey(),
         action: 'saveState',
         sliceLimit: state.sliceLimit,
         banks: state.banks,
@@ -1211,6 +1223,7 @@ async function pushTxToSheet(tx) {
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
+        key: getApiKey(),
         action: 'addTx',
         date: tx.date,
         type: tx.type === 'credit' ? 'Credit' : 'Debit',
@@ -1232,6 +1245,7 @@ async function deleteTxFromSheet(tx) {
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
+        key: getApiKey(),
         action: 'deleteTx',
         date: tx.date,
         type: tx.type === 'credit' ? 'Credit' : 'Debit',
@@ -1247,8 +1261,18 @@ async function syncFromGoogleSheet(showMsg = false) {
   const icon = btn ? btn.querySelector('svg, i') : null;
   if (icon) icon.classList.add('animate-spin');
   try {
-    const res = await fetch(SHEET_API_URL + '?t=' + Date.now());
+    const apiKey = getApiKey();
+    if (!apiKey) {
+      if (showMsg) showToast('Secret key required to sync.');
+      return;
+    }
+    const res = await fetch(SHEET_API_URL + '?key=' + encodeURIComponent(apiKey) + '&t=' + Date.now());
     const data = await res.json();
+    if (data && data.error === 'Unauthorized') {
+      localStorage.removeItem(API_KEY_STORAGE);
+      if (showMsg) showToast('Wrong Secret Key — please try again.');
+      return;
+    }
     if (data && Array.isArray(data.transactions)) {
       const seen = new Set();
       const cleaned = [];
@@ -1547,7 +1571,7 @@ document.addEventListener('DOMContentLoaded', () => {
         await fetch(SHEET_API_URL, {
           method: 'POST', mode: 'no-cors',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'sendDailyReport' })
+          body: JSON.stringify({ key: getApiKey(), action: 'sendDailyReport' })
         });
         showToast('Daily Report triggered! Check Gmail.');
       } catch (e) { showToast('Report trigger failed.'); }
@@ -1562,7 +1586,7 @@ document.addEventListener('DOMContentLoaded', () => {
         await fetch(SHEET_API_URL, {
           method: 'POST', mode: 'no-cors',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify({ action: 'sendMonthlyReport' })
+          body: JSON.stringify({ key: getApiKey(), action: 'sendMonthlyReport' })
         });
         showToast('Monthly Report triggered! Check Gmail.');
       } catch (e) { showToast('Report trigger failed.'); }
