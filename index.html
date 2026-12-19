@@ -1,182 +1,1362 @@
-// === FIXED DASHBOARD SCRIPT (Sheet: Expense Dashboard Tracker) ===
-const DASH_SHEET_ID = '1cwasILMfTMp_Kp10pgX6SspD0eKkIlOPAGJ1nymEkLM';
-const DASH_TAB_NAME = 'Expense Dashboard Tracker';
-
-// Credit Cards checked BEFORE Banks so card spends don't land in Bank accounts
-const ACCOUNT_RULES = [
-  { name: 'Axis Flipkart', keys: ['axis flipkart', 'flipkart axis', 'flipkart credit card'] },
-  { name: 'Axis Neo', keys: ['axis neo', 'neo credit card'] },
-  { name: 'Axis Amaze', keys: ['axis amaze', 'amaze credit card'] },
-  { name: 'OneCard', keys: ['onecard', 'one card'] },
-  { name: 'Kotak Ledge', keys: ['kotak ledge', 'kotak league', 'kotak credit card', 'kotak card'] },
-  { name: 'IDFC FIRST SWYP', keys: ['swyp', 'idfc first swyp', 'idfc first credit card', 'idfc credit card', 'idfc card'] },
-  { name: 'RBL', keys: ['rbl bank', 'rbl card', 'rbl'] },
-  { name: 'ROAR', keys: ['roarbank', 'roar card', 'roar'] },
-  { name: 'Slice Loan', keys: ['slice', 'slice borrow', 'slice emi'] },
-  { name: 'IDFC FIRST Bank', keys: ['idfc first bank', 'idfc bank', 'idfc'] },
-  { name: 'Kotak Mahindra Bank', keys: ['kotak mahindra', 'kotak bank', 'kotak'] },
-  { name: 'DBS Bank', keys: ['dbs bank', 'digibank', 'dbs'] },
-  { name: 'SBI', keys: ['state bank', 'sbi', 'dear upi user'] }
-];
-
-function getDashboardSheet_() {
-  const ss = SpreadsheetApp.openById(DASH_SHEET_ID);
-  let sh = ss.getSheetByName(DASH_TAB_NAME);
-  if (!sh) {
-    sh = ss.insertSheet(DASH_TAB_NAME);
-    sh.appendRow(['Date', 'Time', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source', 'RawText']);
-  } else if (sh.getLastRow() === 0) {
-    sh.appendRow(['Date', 'Time', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source', 'RawText']);
-  }
-  return sh;
-}
-
-function normDate_(val) {
-  if (!val) return '';
-  const d = val instanceof Date ? val : new Date(val);
-  if (isNaN(d.getTime())) return String(val).slice(0, 10);
-  return Utilities.formatDate(d, 'Asia/Kolkata', 'yyyy-MM-dd');
-}
-
-function parseTransaction_(text, source, txDate) {
-  const raw = String(text || '').replace(/\s+/g, ' ').trim();
-  const low = raw.toLowerCase();
-
-  // Skip promotional / marketing emails
-  const isPromo = /(view the below e-mailer|thank you for choosing|up to ₹|up to rs|pre-approved|apply now|discount|voucher|unsubscribe|special offer|bigger savings)/i.test(low);
-  const hasRealTxn = /(debited\s+by|is\s+debited|spent\s+on|credited\s+to\s+your|a\/c.*debited|trf\s+to|txn\s+of)/i.test(low);
-  if (isPromo && !hasRealTxn) return null;
-
-  // Debit-first logic so self-transfers aren't misclassified as Credit
-  const isDebitStrong = /(debited\s+by|is\s+debited|a\/c.*debited|spent\s+on|paid\s+to|trf\s+to|withdrawn|purchase\s+of|sent\s+from)/.test(low);
-  const isCreditStrong = /(credited\s+to\s+your|credited\s+by|has\s+been\s+credited|received\s+(?:rs|inr|₹)|refund\s+of|cashback\s+of|salary\s+credited|deposited\s+to)/.test(low);
-  let type = 'Debit';
-  if (isDebitStrong && !isCreditStrong) type = 'Debit';
-  else if (isCreditStrong) type = 'Credit';
-  else if (/(credited|received|refund|cashback|salary|deposited)/.test(low) && !/(debited|spent|paid|trf to)/.test(low)) type = 'Credit';
-
-  // Supports "Rs. 480 / INR 480 / ₹480" AND SBI's "debited by 250.0" (no currency symbol)
-  const amtMatch = raw.match(/(?:rs\.?|inr|₹)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i)
-    || raw.match(/(?:debited\s+by|credited\s+by|spent|paid|transferred|of)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
-  if (!amtMatch) return null;
-  const amount = parseFloat(amtMatch[1].replace(/,/g, ''));
-  if (!amount || amount <= 0) return null;
-
-  let account = 'Unknown';
-  for (const r of ACCOUNT_RULES) {
-    if (r.keys.some(k => low.includes(k))) { account = r.name; break; }
-  }
-
-  let category = 'Other';
-  if (/swiggy|zomato|blinkit|zepto|restaurant|cafe|starbucks/.test(low)) category = 'Food & Dining';
-  else if (/amazon|flipkart|myntra|ajio|shopping/.test(low)) category = 'Shopping';
-  else if (/uber|ola|petrol|fuel|metro|irctc/.test(low)) category = 'Travel & Fuel';
-  else if (/jio|airtel|electricity|bill|recharge|fiber/.test(low)) category = 'Bills & Recharge';
-  else if (/emi|loan|slice/.test(low)) category = 'EMI & Loan';
-  else if (/salary|neft salary/.test(low)) category = 'Salary / Income';
-  else if (/refund|cashback/.test(low)) category = 'Cashback / Refund';
-  else if (/upi|trf|neft|imps/.test(low)) category = 'Transfer / UPI';
-
-  const merchMatch = raw.match(/(?:trf\s+to|at|to|from|towards|for)\s+([A-Za-z0-9 &._-]{2,28}?)(?=\s+on\s+\d|\s+refno|\s+ref\b|\.|,|$)/i);
-  let merchant = merchMatch ? merchMatch[1].trim() : account;
-  if (/view the below|choosing dbs|your account|your card/i.test(merchant)) merchant = account;
-
-  const d = txDate instanceof Date ? txDate : new Date();
-  const dateStr = Utilities.formatDate(d, 'Asia/Kolkata', 'yyyy-MM-dd');
-  const timeStr = Utilities.formatDate(d, 'Asia/Kolkata', 'HH:mm');
-  return [dateStr, timeStr, type, amount, account, merchant, category, source, raw.slice(0, 200)];
-}
-
-// Now compares normalized Date + Type + Amount + Account (keeps Debit from A & Credit to B!)
-function isDuplicateDash_(sh, row) {
-  const lastRow = sh.getLastRow();
-  if (lastRow < 2) return false;
-  const count = Math.min(80, lastRow - 1);
-  const checkRows = sh.getRange(lastRow - count + 1, 1, count, 5).getValues();
-  return checkRows.some(r =>
-    normDate_(r[0]) === row[0] &&
-    String(r[2]) === String(row[2]) &&
-    Math.abs(Number(r[3]) - Number(row[3])) < 0.01 &&
-    String(r[4]) === String(row[4])
-  );
-}
-
-// 1) iPhone Shortcuts SMS Webhook
-function doPost(e) {
-  try {
-    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    const smsText = body.sms || body.text || '';
-    const row = parseTransaction_(smsText, 'SMS', new Date());
-    if (row) {
-      const sh = getDashboardSheet_();
-      if (!isDuplicateDash_(sh, row)) sh.appendRow(row);
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>MyMoney • Live Expense, Cards & Slice Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com/3.4.17"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          fontFamily: { sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'] }
+        }
+      }
+    };
+  </script>
+  <style>
+    body {
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      background-color: #eef2ff;
+      background-image:
+        radial-gradient(at 0% 0%, rgba(165, 180, 252, 0.55) 0px, transparent 50%),
+        radial-gradient(at 100% 0%, rgba(196, 181, 253, 0.50) 0px, transparent 48%),
+        radial-gradient(at 85% 95%, rgba(153, 246, 228, 0.45) 0px, transparent 50%),
+        radial-gradient(at 10% 85%, rgba(186, 230, 253, 0.50) 0px, transparent 50%);
+      background-attachment: fixed;
     }
-    return ContentService.createTextOutput(JSON.stringify({ ok: true }))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: err.message }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+    .glass-nav {
+      background: rgba(255, 255, 255, 0.58);
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      border-color: rgba(255, 255, 255, 0.72) !important;
+      box-shadow: 0 4px 24px rgba(15, 23, 42, 0.06);
+    }
+    .card-shadow {
+      background: rgba(255, 255, 255, 0.56) !important;
+      backdrop-filter: blur(20px) saturate(180%);
+      -webkit-backdrop-filter: blur(20px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.78) !important;
+      box-shadow: 0 8px 28px rgba(30, 41, 59, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .card-shadow:hover {
+      box-shadow: 0 12px 34px rgba(30, 41, 59, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    }
+    #addModal > div, #editAccountModal > div, #loanModal > div {
+      background: rgba(255, 255, 255, 0.82) !important;
+      backdrop-filter: blur(24px) saturate(180%);
+      -webkit-backdrop-filter: blur(24px) saturate(180%);
+      border: 1px solid rgba(255, 255, 255, 0.88);
+    }
+  </style>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen pb-24 md:pb-10">
 
-// 2) Live Dashboard Data API
-function doGet() {
-  const sh = getDashboardSheet_();
-  const data = sh.getDataRange().getValues();
-  if (data.length < 2) {
-    return ContentService.createTextOutput(JSON.stringify({ transactions: [] }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-  const rows = data.slice(1).map((r, i) => ({
-    id: 'sheet_' + (i + 2),
-    date: normDate_(r[0]),
-    time: String(r[1] || ''),
-    type: String(r[2] || 'Debit').toLowerCase() === 'credit' ? 'credit' : 'debit',
-    amount: Number(r[3]) || 0,
-    accountName: String(r[4] || ''),
-    merchant: String(r[5] || ''),
-    category: String(r[6] || 'Other'),
-    source: String(r[7] || 'Sheet')
-  })).filter(x => x.amount > 0);
+  <!-- Header -->
+  <header class="sticky top-0 z-30 glass-nav border-b border-slate-200/80">
+    <div class="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-sm shrink-0">
+          <i data-lucide="wallet" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <h1 class="text-base font-bold tracking-tight text-slate-900 truncate">MyMoney Tracker</h1>
+          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · 4 Banks · 8 Cards · Slice</p>
+        </div>
+      </div>
 
-  return ContentService.createTextOutput(JSON.stringify({ transactions: rows }))
-    .setMimeType(ContentService.MimeType.JSON);
-}
+      <!-- Desktop Nav -->
+      <nav class="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
+        <button data-tab="overview" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
+          <i data-lucide="layout-dashboard" class="w-4 h-4"></i> Overview
+        </button>
+        <button data-tab="accounts" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
+          <i data-lucide="credit-card" class="w-4 h-4"></i> Banks & Cards
+        </button>
+        <button data-tab="loans" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
+          <i data-lucide="badge-indian-rupee" class="w-4 h-4"></i> Slice & Loans
+        </button>
+        <button data-tab="parser" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
+          <i data-lucide="message-square-text" class="w-4 h-4"></i> SMS / Mail
+        </button>
+      </nav>
 
-// 3) Gmail Auto-Scan (every 10 mins trigger)
-function scanGmailAlerts() {
-  const label = GmailApp.getUserLabelByName('Tracked') || GmailApp.createLabel('Tracked');
-  const query = '(debited OR credited OR spent OR EMI OR "trf to") (IDFC OR Kotak OR DBS OR SBI OR Axis OR OneCard OR RBL OR ROAR OR Slice) -label:Tracked newer_than:7d';
-  const threads = GmailApp.search(query, 0, 25);
-  const sh = getDashboardSheet_();
+      <div class="flex items-center gap-2 shrink-0">
+        <button id="syncSheetBtn" class="bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-sm font-semibold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all" title="Sync from Google Sheet">
+          <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Sync</span>
+        </button>
+        <button id="openAddModalBtn" class="bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-sm font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all">
+          <i data-lucide="plus" class="w-4 h-4"></i>
+          <span class="hidden sm:inline">Add Entry</span>
+        </button>
+      </div>
+    </div>
+  </header>
 
-  threads.forEach(t => {
-    t.getMessages().forEach(m => {
-      const text = m.getSubject() + ' ' + m.getPlainBody().slice(0, 500);
-      const row = parseTransaction_(text, 'Email', m.getDate());
-      if (row && !isDuplicateDash_(sh, row)) sh.appendRow(row);
+  <main class="max-w-6xl mx-auto px-4 py-4 space-y-5">
+
+    <!-- ==================== TAB 1: OVERVIEW ==================== -->
+    <section id="tab-overview" class="tab-panel space-y-5">
+
+      <!-- Top Filter Bar -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+          <button data-group="all" class="group-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap">All</button>
+          <button data-group="bank" class="group-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap">Banks (4)</button>
+          <button data-group="card" class="group-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap">Cards (8)</button>
+          <button data-group="loan" class="group-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap">Slice & Loans</button>
+        </div>
+        <select id="monthFilter" class="bg-white border border-slate-200 rounded-xl px-3 py-1.5 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+          <option value="all">All Months</option>
+        </select>
+      </div>
+
+      <!-- KPI Totals -->
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-medium text-slate-500">Total Bank Balance</span>
+            <span class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center"><i data-lucide="landmark" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiBankBalance" class="text-xl sm:text-2xl font-bold text-slate-900">₹0</p>
+          <p id="kpiBankMeta" class="text-[11px] text-slate-500 mt-1">Across 4 banks</p>
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-medium text-slate-500">Total Credits</span>
+            <span class="w-7 h-7 rounded-lg bg-teal-50 text-teal-600 flex items-center justify-center"><i data-lucide="arrow-down-left" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiCredits" class="text-xl sm:text-2xl font-bold text-emerald-600">₹0</p>
+          <p id="kpiCreditCount" class="text-[11px] text-slate-500 mt-1">0 entries</p>
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-medium text-slate-500">Total Debits</span>
+            <span class="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center"><i data-lucide="arrow-up-right" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiDebits" class="text-xl sm:text-2xl font-bold text-rose-600">₹0</p>
+          <p id="kpiDebitCount" class="text-[11px] text-slate-500 mt-1">0 entries</p>
+        </div>
+
+        <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100">
+          <div class="flex items-center justify-between mb-1.5">
+            <span class="text-xs font-medium text-slate-500">Cards + Loans Due</span>
+            <span class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
+          </div>
+          <p id="kpiDues" class="text-xl sm:text-2xl font-bold text-indigo-600">₹0</p>
+          <p id="kpiAvailLimit" class="text-[11px] text-slate-500 mt-1">Card Avail: ₹0</p>
+        </div>
+      </div>
+
+      <!-- All 4 Banks Snapshot: Current Balance + Current Month Spend -->
+      <div>
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">Banks — Balance & Is Mahine Spend</h2>
+          <span id="currentMonthLabel" class="text-[11px] font-semibold text-indigo-600"></span>
+        </div>
+        <div id="overviewBanksRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+      </div>
+
+      <!-- Individual Bank / Card Filter Tabs -->
+      <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <p class="text-xs font-bold text-slate-700">Filter by Individual Bank / Card / Loan</p>
+          <span id="selectedAccountBadge" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-lg">Showing: All</span>
+        </div>
+        <div id="accountTabsRow" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"></div>
+      </div>
+
+      <!-- All 8 Credit Cards Snapshot (same clean style as Banks) -->
+      <div>
+        <div class="flex items-center justify-between mb-2">
+          <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">Credit Cards — Available Limit &amp; Outstanding</h2>
+          <span id="netFlowBadge" class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">Net: ₹0</span>
+        </div>
+        <div id="overviewCardsRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+      </div>
+
+      <!-- Transactions List -->
+      <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow border border-slate-100">
+        <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 class="text-sm font-bold text-slate-900">Transactions</h2>
+            <p id="txCountLabel" class="text-xs text-slate-500">0 transactions</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div class="relative flex-1 sm:w-56">
+              <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+              <input id="txSearch" type="text" placeholder="Search merchant, bank..." class="w-full pl-9 pr-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500" />
+            </div>
+            <select id="typeFilter" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-700">
+              <option value="all">All Types</option>
+              <option value="credit">Credits</option>
+              <option value="debit">Debits</option>
+            </select>
+            <button id="exportCsvBtn" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i> CSV
+            </button>
+          </div>
+        </div>
+        <div id="txList" class="divide-y divide-slate-100 max-h-[420px] overflow-y-auto"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: BANKS & CARDS ==================== -->
+    <section id="tab-accounts" class="tab-panel hidden space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-2 bg-indigo-50 border border-indigo-100 rounded-2xl px-4 py-3 text-xs text-indigo-900">
+        <span>Har edit seedha tumhari Google Sheet (<strong>Credit Card Usage</strong> &amp; <strong>Banks &amp; Loans</strong> tabs) mein save hoga.</span>
+        <button id="pushSheetBtn" class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-xl flex items-center gap-1.5 shrink-0">
+          <i data-lucide="cloud-upload" class="w-3.5 h-3.5"></i> Save All to Sheet
+        </button>
+      </div>
+
+      <!-- Banks -->
+      <div>
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <i data-lucide="landmark" class="w-4 h-4 text-emerald-600"></i> Bank Accounts (4)
+          </h2>
+          <span class="text-xs text-slate-500">Current Balance + Month Spend</span>
+        </div>
+        <div id="banksGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
+      </div>
+
+      <!-- Credit Cards -->
+      <div>
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <i data-lucide="credit-card" class="w-4 h-4 text-indigo-600"></i> Credit Cards (8)
+          </h2>
+          <span class="text-xs text-slate-500">Available Limit + Outstanding + EMI</span>
+        </div>
+        <div id="cardsGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: SLICE & LOANS ==================== -->
+    <section id="tab-loans" class="tab-panel hidden space-y-5">
+      <!-- Slice Borrow Limit Card -->
+      <div class="bg-gradient-to-br from-violet-600 to-indigo-700 text-white rounded-2xl p-5 sm:p-6 shadow-sm">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p class="text-xs font-medium text-violet-200 uppercase tracking-wide">Slice Borrow App</p>
+            <h2 class="text-2xl font-bold mt-1" id="sliceAvailDisplay">₹28,500</h2>
+            <p class="text-xs text-violet-100 mt-0.5">Available Limit (Total: <span id="sliceTotalDisplay">₹28,500</span>)</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <button id="editSliceLimitBtn" class="px-3 py-1.5 bg-white/15 hover:bg-white/25 text-white text-xs font-semibold rounded-xl">Edit Limit</button>
+            <button id="openAddLoanBtn" class="px-3.5 py-2 bg-white text-indigo-700 hover:bg-indigo-50 text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-sm">
+              <i data-lucide="plus" class="w-4 h-4"></i> Add Borrow / Loan / EMI
+            </button>
+          </div>
+        </div>
+        <div class="mt-4">
+          <div class="flex justify-between text-[11px] text-violet-100 mb-1">
+            <span>Slice Used: <strong id="sliceUsedDisplay">₹0</strong></span>
+            <span>Monthly EMI Total: <strong id="sliceEmiDisplay">₹0</strong></span>
+          </div>
+          <div class="w-full h-2 bg-white/20 rounded-full overflow-hidden">
+            <div id="sliceProgressBar" class="h-full bg-white rounded-full transition-all" style="width:0%"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Active Borrows / Loans / Card EMIs -->
+      <div>
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-sm font-bold text-slate-900">Active Borrows, Loans &amp; EMIs</h2>
+          <span id="loanCountLabel" class="text-xs text-slate-500">0 active</span>
+        </div>
+        <div id="loansGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5"></div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: SMS / MAIL PARSER ==================== -->
+    <section id="tab-parser" class="tab-panel hidden space-y-5">
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div class="bg-white rounded-2xl p-5 card-shadow border border-slate-100 space-y-4">
+          <div>
+            <h2 class="text-base font-bold text-slate-900">Smart SMS &amp; Email Parser</h2>
+            <p class="text-xs text-slate-500 mt-0.5">Koi bhi SMS/Email paste karo — SBI bina `Rs.` wale alerts aur IDFC Card vs Bank dono pakad leta hai.</p>
+          </div>
+          <textarea id="smsInput" rows="5" placeholder="Paste bank/card/Slice SMS here..." class="w-full p-3.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 resize-none"></textarea>
+          <div class="flex gap-2">
+            <button id="parseSmsBtn" class="flex-1 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 px-4 rounded-xl text-sm flex items-center justify-center gap-2">
+              <i data-lucide="sparkles" class="w-4 h-4"></i> Parse SMS / Email
+            </button>
+            <button id="clearSmsBtn" class="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl text-sm">Clear</button>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-2xl p-5 card-shadow border border-slate-100 space-y-4">
+          <h2 class="text-base font-bold text-slate-900">Parsed Details &amp; Save</h2>
+          <form id="parsedForm" class="space-y-3">
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Type</label>
+                <select id="pType" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+                  <option value="debit">Debit (Expense)</option>
+                  <option value="credit">Credit (Income)</option>
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Amount (₹)</label>
+                <input id="pAmount" type="number" step="0.01" min="0" required class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Account / Card</label>
+                <select id="pAccount" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl"></select>
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
+                <input id="pDate" type="date" required class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Merchant</label>
+                <input id="pMerchant" type="text" required class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+                <select id="pCategory" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+                  <option>Food &amp; Dining</option>
+                  <option>Shopping</option>
+                  <option>Travel &amp; Fuel</option>
+                  <option>Bills &amp; Recharge</option>
+                  <option>EMI &amp; Loan</option>
+                  <option>Transfer / UPI</option>
+                  <option>Salary / Income</option>
+                  <option>Cashback / Refund</option>
+                  <option>Entertainment</option>
+                  <option>Other</option>
+                </select>
+              </div>
+            </div>
+            <button type="submit" class="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl text-sm">Save Entry</button>
+          </form>
+        </div>
+      </div>
+
+      <!-- Backup -->
+      <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">Backup &amp; Restore</h3>
+          <p class="text-xs text-slate-500">Saara data Google Sheet + device dono mein safe rehta hai.</p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button id="exportJsonBtn" class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold">Export JSON</button>
+          <label class="px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-semibold cursor-pointer">
+            Import JSON <input id="importJsonInput" type="file" accept=".json" class="hidden" />
+          </label>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mobile Bottom Nav -->
+  <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 glass-nav border-t border-slate-200 px-2 pb-safe">
+    <div class="grid grid-cols-4 h-16">
+      <button data-tab="overview" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <i data-lucide="layout-dashboard" class="w-5 h-5"></i><span>Overview</span>
+      </button>
+      <button data-tab="accounts" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <i data-lucide="credit-card" class="w-5 h-5"></i><span>Cards</span>
+      </button>
+      <button data-tab="loans" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <i data-lucide="badge-indian-rupee" class="w-5 h-5"></i><span>Slice/EMI</span>
+      </button>
+      <button data-tab="parser" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
+        <i data-lucide="message-square-text" class="w-5 h-5"></i><span>SMS/Mail</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- Add Transaction Modal -->
+  <div id="addModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 class="text-base font-bold text-slate-900">Add Credit / Debit Entry</h3>
+        <button id="closeAddModalBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="modalForm" class="space-y-3">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Type</label>
+            <select id="mType" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+              <option value="debit">Debit (Expense)</option>
+              <option value="credit">Credit (Income)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Amount (₹)</label>
+            <input id="mAmount" type="number" step="0.01" min="0" required class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Account / Card</label>
+            <select id="mAccount" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl"></select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
+            <input id="mDate" type="date" required class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Merchant / Note</label>
+            <input id="mMerchant" type="text" required class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Category</label>
+            <select id="mCategory" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+              <option>Food &amp; Dining</option>
+              <option>Shopping</option>
+              <option>Travel &amp; Fuel</option>
+              <option>Bills &amp; Recharge</option>
+              <option>EMI &amp; Loan</option>
+              <option>Transfer / UPI</option>
+              <option>Salary / Income</option>
+              <option>Cashback / Refund</option>
+              <option>Entertainment</option>
+              <option>Other</option>
+            </select>
+          </div>
+        </div>
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-xl text-sm">Save Entry</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Edit Bank / Card Modal (with full EMI conversion fields) -->
+  <div id="editAccountModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
+      <div class="flex items-center justify-between">
+        <h3 id="editAccTitle" class="text-base font-bold text-slate-900">Edit Account</h3>
+        <button id="closeEditAccBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="editAccForm" class="space-y-3">
+        <input type="hidden" id="eaId" />
+        <input type="hidden" id="eaGroup" />
+
+        <!-- Bank Field -->
+        <div id="eaBankWrap">
+          <label class="block text-xs font-semibold text-slate-600 mb-1">Current Bank Balance (₹)</label>
+          <input id="eaBalance" type="number" step="0.01" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+        </div>
+
+        <!-- Card Fields -->
+        <div id="eaCardWrap" class="hidden space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Total Credit Limit (₹)</label>
+              <input id="eaLimit" type="number" step="0.01" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 mb-1">Outstanding (₹)</label>
+              <input id="eaOutstanding" type="number" step="0.01" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Bill Due Date</label>
+            <input id="eaDueDate" type="text" placeholder="e.g. 12th" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+
+          <div class="bg-violet-50 border border-violet-200 rounded-xl p-3 space-y-2.5">
+            <p class="text-xs font-bold text-violet-900">EMI Conversion (Optional)</p>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div>
+                <label class="block text-[11px] font-semibold text-violet-800 mb-1">EMI Remaining Balance (₹)</label>
+                <input id="eaEmiOut" type="number" step="0.01" min="0" placeholder="0" class="w-full px-2.5 py-1.5 text-sm bg-white border border-violet-200 rounded-lg" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-violet-800 mb-1">Monthly EMI (₹)</label>
+                <input id="eaEmiMonthly" type="number" step="0.01" min="0" placeholder="0" class="w-full px-2.5 py-1.5 text-sm bg-white border border-violet-200 rounded-lg" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-violet-800 mb-1">Total Period (Months)</label>
+                <input id="eaEmiTotalMonths" type="number" min="0" placeholder="e.g. 6" class="w-full px-2.5 py-1.5 text-sm bg-white border border-violet-200 rounded-lg" />
+              </div>
+              <div>
+                <label class="block text-[11px] font-semibold text-violet-800 mb-1">Months Remaining</label>
+                <input id="eaEmiRemMonths" type="number" min="0" placeholder="e.g. 4" class="w-full px-2.5 py-1.5 text-sm bg-white border border-violet-200 rounded-lg" />
+              </div>
+            </div>
+          </div>
+          <p id="eaAvailPreview" class="text-xs font-semibold text-emerald-700 bg-emerald-50 rounded-xl px-3 py-2">Available Limit: ₹0</p>
+        </div>
+
+        <button type="submit" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2.5 rounded-xl text-sm">Save &amp; Sync to Sheet</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Add / Edit Loan or Slice Borrow Modal -->
+  <div id="loanModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+      <div class="flex items-center justify-between">
+        <h3 id="loanModalTitle" class="text-base font-bold text-slate-900">Add Borrow / Loan / EMI</h3>
+        <button id="closeLoanModalBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="loanForm" class="space-y-3">
+        <input type="hidden" id="lId" />
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Provider / Type</label>
+            <select id="lProvider" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl">
+              <option value="Slice">Slice Borrow</option>
+              <option value="Personal Loan">Personal Loan</option>
+              <option value="Card EMI">Card EMI</option>
+              <option value="Other App">Other App Loan</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Name / Label</label>
+            <input id="lName" type="text" required placeholder="e.g. Slice Dec Borrow" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Remaining Amount (₹)</label>
+            <input id="lOutstanding" type="number" step="0.01" min="0" required placeholder="5000" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Monthly EMI (₹)</label>
+            <input id="lEmi" type="number" step="0.01" min="0" required placeholder="1200" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+        </div>
+        <div class="grid grid-cols-3 gap-2.5">
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Total Months</label>
+            <input id="lTotalMonths" type="number" min="1" placeholder="6" class="w-full px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Rem. Months</label>
+            <input id="lRemMonths" type="number" min="0" placeholder="4" class="w-full px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+          <div>
+            <label class="block text-xs font-semibold text-slate-600 mb-1">Due Date</label>
+            <input id="lDueDate" type="text" placeholder="5th" class="w-full px-2.5 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+        </div>
+        <button type="submit" class="w-full bg-violet-600 hover:bg-violet-700 text-white font-semibold py-2.5 rounded-xl text-sm">Save &amp; Sync to Sheet</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-[60] hidden bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2">
+    <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
+    <span id="toastMsg">Saved!</span>
+  </div>
+
+  <script>
+    const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbzOf9J6uFZTaubl4w2OLjggp72Wdn7i4t1LAVKPtxrVYl0UyMmXrUqYklXiNycfufNr/exec';
+    const STORAGE_KEY = 'mymoney_live_v2';
+
+    const DEFAULT_BANKS = [
+      { id: 'idfc_bank', name: 'IDFC FIRST Bank', color: '#991b1b', balance: 0 },
+      { id: 'kotak_bank', name: 'Kotak Mahindra Bank', color: '#dc2626', balance: 0 },
+      { id: 'sbi_bank', name: 'SBI', color: '#1d4ed8', balance: 38 },
+      { id: 'dbs_bank', name: 'DBS Bank', color: '#111827', balance: 0 }
+    ];
+
+    const DEFAULT_CARDS = [
+      { id: 'axis_flipkart', name: 'Axis Flipkart', color: '#9d174d', limit: 17000, outstanding: 0, dueDate: '12th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'axis_neo', name: 'Axis Neo', color: '#be185d', limit: 17000, outstanding: 0, dueDate: '15th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'axis_amaze', name: 'Axis Amaze', color: '#7e22ce', limit: 17000, outstanding: 0, dueDate: '18th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'onecard', name: 'OneCard', color: '#0f172a', limit: 25000, outstanding: 0, dueDate: '20th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'kotak_ledge', name: 'Kotak Ledge', color: '#b91c1c', limit: 37500, outstanding: 0, dueDate: '22nd', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'idfc_swyp', name: 'IDFC FIRST SWYP', color: '#7f1d1d', limit: 25000, outstanding: 0, dueDate: '25th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'rbl', name: 'RBL', color: '#1e3a8a', limit: 25000, outstanding: 0, dueDate: '5th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 },
+      { id: 'roar', name: 'ROAR', color: '#ea580c', limit: 25000, outstanding: 0, dueDate: '10th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0 }
+    ];
+
+    const ACCOUNT_NAME_TO_ID = {
+      'IDFC FIRST Bank': 'idfc_bank',
+      'Kotak Mahindra Bank': 'kotak_bank',
+      'DBS Bank': 'dbs_bank',
+      'SBI': 'sbi_bank',
+      'Axis Flipkart': 'axis_flipkart',
+      'Axis Neo': 'axis_neo',
+      'Axis Amaze': 'axis_amaze',
+      'OneCard': 'onecard',
+      'Kotak Ledge': 'kotak_ledge',
+      'IDFC FIRST SWYP': 'idfc_swyp',
+      'RBL': 'rbl',
+      'ROAR': 'roar',
+      'Slice Loan': 'slice_loan'
+    };
+
+    let state = {
+      activeTab: 'overview',
+      groupFilter: 'all',
+      accountFilter: 'all',
+      monthFilter: 'all',
+      typeFilter: 'all',
+      search: '',
+      sliceLimit: 28500,
+      banks: JSON.parse(JSON.stringify(DEFAULT_BANKS)),
+      cards: JSON.parse(JSON.stringify(DEFAULT_CARDS)),
+      loans: [],
+      transactions: []
+    };
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const p = JSON.parse(raw);
+          if (Array.isArray(p.banks) && p.banks.length) state.banks = p.banks;
+          if (Array.isArray(p.cards) && p.cards.length) state.cards = p.cards;
+          if (Array.isArray(p.loans)) state.loans = p.loans;
+          if (Array.isArray(p.transactions)) state.transactions = p.transactions;
+          if (Number(p.sliceLimit) > 0) state.sliceLimit = Number(p.sliceLimit);
+        }
+      } catch (e) {}
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+          sliceLimit: state.sliceLimit,
+          banks: state.banks,
+          cards: state.cards,
+          loans: state.loans,
+          transactions: state.transactions
+        }));
+      } catch (e) {}
+    }
+
+    function formatINR(num) {
+      return '₹' + Math.round(Number(num) || 0).toLocaleString('en-IN');
+    }
+
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      document.getElementById('toastMsg').textContent = msg;
+      t.classList.remove('hidden');
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+    }
+
+    function getAllAccountsList() {
+      const list = [];
+      state.banks.forEach(b => list.push({ id: b.id, name: b.name, group: 'bank', color: b.color }));
+      state.cards.forEach(c => list.push({ id: c.id, name: c.name, group: 'card', color: c.color }));
+      list.push({ id: 'slice_loan', name: 'Slice Loan', group: 'loan', color: '#6d28d9' });
+      return list;
+    }
+
+    function getAccountInfo(id) {
+      return getAllAccountsList().find(a => a.id === id) || { id: 'other', name: id || 'Other', group: 'bank', color: '#64748b' };
+    }
+
+    function getCardAvailable(c) {
+      return Math.max(0, (Number(c.limit) || 0) - (Number(c.outstanding) || 0) - (Number(c.emiOutstanding) || 0));
+    }
+
+    function getCurrentMonthKey() {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    function populateDropdowns() {
+      const html = [
+        '<optgroup label="Banks">' + state.banks.map(b => `<option value="${b.id}">${b.name}</option>`).join('') + '</optgroup>',
+        '<optgroup label="Credit Cards">' + state.cards.map(c => `<option value="${c.id}">${c.name}</option>`).join('') + '</optgroup>',
+        '<optgroup label="Loans"><option value="slice_loan">Slice Loan</option></optgroup>'
+      ].join('');
+      document.getElementById('pAccount').innerHTML = html;
+      document.getElementById('mAccount').innerHTML = html;
+    }
+
+    function populateMonthFilter() {
+      const months = [...new Set(state.transactions.map(t => (t.date || '').slice(0, 7)).filter(Boolean))].sort().reverse();
+      const sel = document.getElementById('monthFilter');
+      const prev = state.monthFilter;
+      sel.innerHTML = '<option value="all">All Months</option>' + months.map(m => {
+        const [y, mo] = m.split('-');
+        const label = new Date(Number(y), Number(mo) - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' });
+        return `<option value="${m}">${label}</option>`;
+      }).join('');
+      sel.value = months.includes(prev) ? prev : 'all';
+      state.monthFilter = sel.value;
+    }
+
+    function getFilteredTransactions() {
+      return state.transactions.filter(t => {
+        const info = getAccountInfo(t.accountId);
+        if (state.groupFilter !== 'all' && info.group !== state.groupFilter) return false;
+        if (state.accountFilter !== 'all' && t.accountId !== state.accountFilter) return false;
+        if (state.monthFilter !== 'all' && !(t.date || '').startsWith(state.monthFilter)) return false;
+        if (state.typeFilter !== 'all' && t.type !== state.typeFilter) return false;
+        if (state.search) {
+          const hay = `${t.merchant} ${t.category} ${info.name} ${t.source}`.toLowerCase();
+          if (!hay.includes(state.search.toLowerCase())) return false;
+        }
+        return true;
+      }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    }
+
+    function renderOverview() {
+      populateMonthFilter();
+      const txs = getFilteredTransactions();
+      const curMonth = state.monthFilter !== 'all' ? state.monthFilter : getCurrentMonthKey();
+
+      const totalBankBal = state.banks.reduce((s, b) => s + (Number(b.balance) || 0), 0);
+      const totalCardOut = state.cards.reduce((s, c) => s + (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0), 0);
+      const totalCardAvail = state.cards.reduce((s, c) => s + getCardAvailable(c), 0);
+      const totalLoansOut = state.loans.reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
+
+      const credits = txs.filter(t => t.type === 'credit');
+      const debits = txs.filter(t => t.type === 'debit');
+      const sumCredit = credits.reduce((s, t) => s + Number(t.amount || 0), 0);
+      const sumDebit = debits.reduce((s, t) => s + Number(t.amount || 0), 0);
+
+      document.getElementById('kpiBankBalance').textContent = formatINR(totalBankBal);
+      document.getElementById('kpiCredits').textContent = formatINR(sumCredit);
+      document.getElementById('kpiCreditCount').textContent = `${credits.length} credit`;
+      document.getElementById('kpiDebits').textContent = formatINR(sumDebit);
+      document.getElementById('kpiDebitCount').textContent = `${debits.length} debit`;
+      document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut);
+      document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)}`;
+
+      // Current Month Label
+      const [cy, cm] = curMonth.split('-');
+      document.getElementById('currentMonthLabel').textContent = new Date(Number(cy), Number(cm) - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
+
+      // All 4 Banks Snapshot (Balance + Current Month Used)
+      document.getElementById('overviewBanksRow').innerHTML = state.banks.map(b => {
+        const monthSpend = state.transactions
+          .filter(t => t.accountId === b.id && t.type === 'debit' && (t.date || '').startsWith(curMonth))
+          .reduce((s, t) => s + Number(t.amount || 0), 0);
+        return `
+          <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100">
+            <div class="flex items-center gap-2 mb-1.5">
+              <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${b.color}"></span>
+              <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(b.name)}</p>
+            </div>
+            <p class="text-lg font-bold text-slate-900">${formatINR(b.balance)}</p>
+            <p class="text-[11px] text-rose-600 font-medium mt-0.5">Used: ${formatINR(monthSpend)}</p>
+          </div>`;
+      }).join('');
+
+      // Group Pills
+      document.querySelectorAll('.group-pill').forEach(btn => {
+        const active = btn.dataset.group === state.groupFilter;
+        btn.className = `group-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap ${
+          active ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+        }`;
+      });
+
+      // Individual Account Tabs
+      const allAccs = getAllAccountsList();
+      const visible = state.groupFilter === 'all' ? allAccs : allAccs.filter(a => a.group === state.groupFilter);
+      document.getElementById('accountTabsRow').innerHTML = [
+        `<button data-acc-tab="all" class="px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap ${state.accountFilter === 'all' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-600 border-slate-200'}">All</button>`
+      ].concat(visible.map(a => {
+        const active = state.accountFilter === a.id;
+        return `<button data-acc-tab="${a.id}" class="px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap flex items-center gap-1.5 ${active ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-200'}"><span class="w-2 h-2 rounded-full" style="background:${active ? '#fff' : a.color}"></span>${escapeHtml(a.name)}</button>`;
+      })).join('');
+      document.getElementById('selectedAccountBadge').textContent = state.accountFilter === 'all' ? 'Showing: All' : 'Showing: ' + getAccountInfo(state.accountFilter).name;
+
+      // Net badge & Bar chart
+      const net = sumCredit - sumDebit;
+      const badge = document.getElementById('netFlowBadge');
+      badge.textContent = `Net: ${net >= 0 ? '+' : '-'}${formatINR(Math.abs(net))}`;
+      badge.className = `text-xs font-semibold px-2.5 py-1 rounded-full ${net >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`;
+      renderOverviewCards();
+
+      // Transactions list
+      document.getElementById('txCountLabel').textContent = `${txs.length} transactions`;
+      const list = document.getElementById('txList');
+      if (txs.length === 0) {
+        list.innerHTML = `<div class="py-10 text-center text-sm text-slate-400">No transactions for this filter.</div>`;
+      } else {
+        list.innerHTML = txs.map(t => {
+          const info = getAccountInfo(t.accountId);
+          const isCr = t.type === 'credit';
+          return `
+            <div class="py-3 flex items-center justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isCr ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}">
+                  <i data-lucide="${isCr ? 'arrow-down-left' : 'arrow-up-right'}" class="w-4 h-4"></i>
+                </div>
+                <div class="min-w-0">
+                  <p class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(t.merchant)}</p>
+                  <p class="text-[11px] text-slate-500 truncate">${escapeHtml(info.name)} • ${escapeHtml(t.category)} • ${escapeHtml(t.source || 'Manual')}</p>
+                </div>
+              </div>
+              <div class="flex items-center gap-2 shrink-0">
+                <div class="text-right">
+                  <p class="text-sm font-bold ${isCr ? 'text-emerald-600' : 'text-slate-900'}">${isCr ? '+' : '-'}${formatINR(t.amount)}</p>
+                  <p class="text-[11px] text-slate-400">${escapeHtml(t.date)}</p>
+                </div>
+                <button data-del-tx="${t.id}" class="p-1.5 text-slate-300 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+              </div>
+            </div>`;
+        }).join('');
+      }
+      lucide.createIcons();
+    }
+
+    function renderOverviewCards() {
+      const container = document.getElementById('overviewCardsRow');
+      if (!container) return;
+      container.innerHTML = state.cards.map(c => {
+        const out = Number(c.outstanding) || 0;
+        const emiOut = Number(c.emiOutstanding) || 0;
+        const totalUsed = out + emiOut;
+        const avail = getCardAvailable(c);
+        const pct = c.limit > 0 ? Math.min(100, Math.round((totalUsed / c.limit) * 100)) : 0;
+        const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
+        return `
+          <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-1.5">
+            <div class="flex items-center justify-between gap-1.5">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color}"></span>
+                <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(c.name)}</p>
+              </div>
+              <span class="text-[10px] font-semibold text-slate-400 shrink-0">${pct}%</span>
+            </div>
+            <div>
+              <p class="text-[10px] text-slate-500">Available Limit</p>
+              <p class="text-lg font-bold text-emerald-700">${formatINR(avail)}</p>
+            </div>
+            <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+              <div class="h-full ${barColor} rounded-full" style="width:${pct}%"></div>
+            </div>
+            <div class="flex items-center justify-between text-[11px] pt-0.5">
+              <span class="text-rose-600 font-medium">Out: ${formatINR(out)}</span>
+              ${emiOut > 0 ? `<span class="text-violet-700 font-semibold">EMI: ${formatINR(emiOut)}</span>` : `<span class="text-slate-400">Due: ${escapeHtml(c.dueDate || '-')}</span>`}
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderAccounts() {
+      const curMonth = getCurrentMonthKey();
+      document.getElementById('banksGrid').innerHTML = state.banks.map(b => {
+        const monthSpend = state.transactions.filter(t => t.accountId === b.id && t.type === 'debit' && (t.date || '').startsWith(curMonth)).reduce((s, t) => s + Number(t.amount || 0), 0);
+        const monthCr = state.transactions.filter(t => t.accountId === b.id && t.type === 'credit' && (t.date || '').startsWith(curMonth)).reduce((s, t) => s + Number(t.amount || 0), 0);
+        return `
+          <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100 space-y-3">
+            <div class="flex items-start justify-between">
+              <div class="flex items-center gap-2 min-w-0">
+                <div class="w-2.5 h-8 rounded-full shrink-0" style="background:${b.color}"></div>
+                <p class="text-sm font-bold text-slate-900 truncate">${escapeHtml(b.name)}</p>
+              </div>
+              <button data-edit-bank="${b.id}" class="text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg">Edit</button>
+            </div>
+            <div>
+              <p class="text-[11px] text-slate-500">Current Balance</p>
+              <p class="text-xl font-bold text-slate-900">${formatINR(b.balance)}</p>
+            </div>
+            <div class="flex justify-between text-[11px] pt-2 border-t border-slate-100">
+              <span class="text-emerald-600 font-semibold">In: +${formatINR(monthCr)}</span>
+              <span class="text-rose-600 font-semibold">Used: -${formatINR(monthSpend)}</span>
+            </div>
+          </div>`;
+      }).join('');
+
+      document.getElementById('cardsGrid').innerHTML = state.cards.map(c => {
+        const totalUsed = (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0);
+        const avail = getCardAvailable(c);
+        const pct = c.limit > 0 ? Math.min(100, Math.round((totalUsed / c.limit) * 100)) : 0;
+        const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
+        const hasEmi = Number(c.emiOutstanding) > 0;
+        return `
+          <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100 flex flex-col gap-2.5">
+            <div class="flex items-start justify-between">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color}"></span>
+                  <p class="text-sm font-bold text-slate-900 truncate">${escapeHtml(c.name)}</p>
+                </div>
+                <p class="text-[11px] text-slate-500 mt-0.5">Due: ${escapeHtml(c.dueDate || 'Not set')} • Limit: ${formatINR(c.limit)}</p>
+              </div>
+              <button data-edit-card="${c.id}" class="text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg shrink-0">Edit</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <div class="bg-emerald-50 rounded-xl px-2.5 py-1.5">
+                <p class="text-[10px] text-emerald-700 font-medium">Available</p>
+                <p class="text-sm font-bold text-emerald-800">${formatINR(avail)}</p>
+              </div>
+              <div class="bg-rose-50 rounded-xl px-2.5 py-1.5">
+                <p class="text-[10px] text-rose-700 font-medium">Outstanding</p>
+                <p class="text-sm font-bold text-rose-800">${formatINR(c.outstanding)}</p>
+              </div>
+            </div>
+            ${hasEmi ? `
+              <div class="bg-violet-50 border border-violet-100 rounded-xl px-2.5 py-2 text-[11px] text-violet-900 space-y-0.5">
+                <div class="flex justify-between"><span>EMI Remaining:</span><strong>${formatINR(c.emiOutstanding)}</strong></div>
+                <div class="flex justify-between"><span>EMI/mo:</span><strong>${formatINR(c.emiMonthly)}</strong></div>
+                <div class="flex justify-between"><span>Tenure:</span><strong>${c.emiRemMonths || 0} / ${c.emiTotalMonths || 0} mo left</strong></div>
+              </div>` : ''}
+            <div>
+              <div class="flex justify-between text-[10px] text-slate-500 mb-1"><span>Total Used: ${formatINR(totalUsed)}</span><span>${pct}%</span></div>
+              <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${barColor} rounded-full" style="width:${pct}%"></div></div>
+            </div>
+          </div>`;
+      }).join('');
+    }
+
+    function renderLoans() {
+      const sliceUsed = state.loans.filter(l => l.provider === 'Slice').reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
+      const sliceEmi = state.loans.filter(l => l.provider === 'Slice').reduce((s, l) => s + (Number(l.emi) || 0), 0);
+      const sliceAvail = Math.max(0, (Number(state.sliceLimit) || 28500) - sliceUsed);
+      const pct = state.sliceLimit > 0 ? Math.min(100, Math.round((sliceUsed / state.sliceLimit) * 100)) : 0;
+
+      document.getElementById('sliceTotalDisplay').textContent = formatINR(state.sliceLimit);
+      document.getElementById('sliceAvailDisplay').textContent = formatINR(sliceAvail);
+      document.getElementById('sliceUsedDisplay').textContent = formatINR(sliceUsed);
+      document.getElementById('sliceEmiDisplay').textContent = formatINR(sliceEmi);
+      document.getElementById('sliceProgressBar').style.width = `${pct}%`;
+
+      document.getElementById('loanCountLabel').textContent = `${state.loans.length} active`;
+      const grid = document.getElementById('loansGrid');
+      if (state.loans.length === 0) {
+        grid.innerHTML = `<div class="col-span-full bg-white rounded-2xl p-8 text-center text-sm text-slate-400 border border-dashed border-slate-200">Abhi koi borrow ya loan entry nahi hai. Upar <strong>+ Add Borrow / Loan / EMI</strong> dabake add karo.</div>`;
+      } else {
+        grid.innerHTML = state.loans.map(l => `
+          <div class="bg-white rounded-2xl p-4 card-shadow border border-slate-100 space-y-2.5">
+            <div class="flex items-start justify-between">
+              <div>
+                <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-lg bg-violet-50 text-violet-700">${escapeHtml(l.provider)}</span>
+                <h3 class="text-sm font-bold text-slate-900 mt-1">${escapeHtml(l.name)}</h3>
+              </div>
+              <div class="flex gap-1">
+                <button data-edit-loan="${l.id}" class="text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg">Edit</button>
+                <button data-del-loan="${l.id}" class="p-1 text-slate-300 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div class="bg-slate-50 rounded-xl p-2">
+                <p class="text-[10px] text-slate-500">Remaining</p>
+                <p class="text-base font-bold text-slate-900">${formatINR(l.outstanding)}</p>
+              </div>
+              <div class="bg-slate-50 rounded-xl p-2">
+                <p class="text-[10px] text-slate-500">Monthly EMI</p>
+                <p class="text-base font-bold text-violet-700">${formatINR(l.emi)}</p>
+              </div>
+            </div>
+            <p class="text-[11px] text-slate-500">Months left: <strong>${l.remMonths || 0} / ${l.totalMonths || 0}</strong> • Due: <strong>${escapeHtml(l.dueDate || 'Not set')}</strong></p>
+          </div>`).join('');
+      }
+      lucide.createIcons();
+    }
+
+    // Two-Way Sync with Google Sheet
+    async function pushStateToSheet() {
+      try {
+        showToast('Saving to Google Sheet...');
+        await fetch(SHEET_API_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'saveState',
+            sliceLimit: state.sliceLimit,
+            banks: state.banks,
+            cards: state.cards,
+            loans: state.loans
+          })
+        });
+        showToast('Saved to Sheet (Credit Card Usage & Banks & Loans)!');
+      } catch (e) {
+        showToast('Saved locally — Sheet push failed.');
+      }
+    }
+
+    async function syncFromGoogleSheet(showMsg = false) {
+      const btn = document.getElementById('syncSheetBtn');
+      const icon = btn ? btn.querySelector('svg, i') : null;
+      if (icon) icon.classList.add('animate-spin');
+      try {
+        const res = await fetch(SHEET_API_URL, { cache: 'no-store' });
+        const data = await res.json();
+        if (data && Array.isArray(data.transactions)) {
+          const seen = new Set();
+          const cleaned = [];
+          data.transactions.forEach(t => {
+            const mLow = String(t.merchant || '').toLowerCase();
+            if (mLow.includes('view the below e-mailer') || mLow.includes('choosing dbs')) return;
+            const norm = {
+              id: t.id,
+              date: t.date,
+              type: t.type === 'credit' ? 'credit' : 'debit',
+              amount: Number(t.amount) || 0,
+              accountId: ACCOUNT_NAME_TO_ID[t.accountName] || 'idfc_bank',
+              merchant: String(t.merchant || t.accountName || 'Transaction').replace(/\s+on\s+\d{1,2}\s*[A-Za-z]{3}.*$/i, '').trim(),
+              category: t.category || 'Other',
+              source: t.source || 'Sheet'
+            };
+            const key = `${norm.date}|${norm.type}|${norm.amount}|${norm.accountId}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            cleaned.push(norm);
+          });
+          state.transactions = cleaned;
+        }
+        if (Array.isArray(data.banks) && data.banks.length) state.banks = data.banks;
+        if (Array.isArray(data.cards) && data.cards.length) state.cards = data.cards;
+        if (Array.isArray(data.loans)) state.loans = data.loans;
+        if (Number(data.sliceLimit) > 0) state.sliceLimit = Number(data.sliceLimit);
+
+        saveState();
+        renderOverview();
+        renderAccounts();
+        renderLoans();
+        if (showMsg) showToast(`Synced ${state.transactions.length} entries & card limits!`);
+      } catch (err) {
+        if (showMsg) showToast('Sync failed — check Apps Script deployment');
+      } finally {
+        if (icon) icon.classList.remove('animate-spin');
+      }
+    }
+
+    function parseSmsText(text) {
+      const low = text.toLowerCase();
+      const isDebitStrong = /(debited\s+by|is\s+debited|spent\s+on|a\/c.*debited|paid\s+to|trf\s+to|withdrawn|purchase\s+of)/.test(low);
+      const isCreditStrong = /(credited\s+to\s+your|credited\s+by|has\s+been\s+credited|received\s+(?:rs|inr|₹)|refund\s+of|cashback\s+of|salary\s+credited|deposited\s+to)/.test(low);
+      const isCredit = isDebitStrong && !isCreditStrong ? false : (isCreditStrong || (/(credited|received|refund|cashback|salary|deposited)/.test(low) && !/(debited|spent|paid|trf to)/.test(low)));
+
+      const amtMatch = text.match(/(?:rs\.?|inr|₹)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i)
+        || text.match(/(?:debited\s+by|credited\s+by|spent|paid|transferred|of)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+      const amount = amtMatch ? parseFloat(amtMatch[1].replace(/,/g, '')) : '';
+
+      const rules = [
+        { id: 'axis_flipkart', keys: ['axis flipkart', 'flipkart credit card', 'flipkart axis'] },
+        { id: 'axis_neo', keys: ['axis neo', 'neo credit card'] },
+        { id: 'axis_amaze', keys: ['axis amaze', 'amaze credit card'] },
+        { id: 'onecard', keys: ['onecard', 'one card'] },
+        { id: 'kotak_ledge', keys: ['kotak ledge', 'kotak league', 'kotak credit card', 'kotak card'] },
+        { id: 'idfc_swyp', keys: ['swyp', 'idfc first swyp', 'idfc first credit card', 'idfc credit card', 'idfc card'] },
+        { id: 'rbl', keys: ['rbl bank', 'rbl card', 'rbl'] },
+        { id: 'roar', keys: ['roarbank', 'roar card', 'roar'] },
+        { id: 'slice_loan', keys: ['slice'] },
+        { id: 'idfc_bank', keys: ['idfc first', 'idfc bank', 'idfc'] },
+        { id: 'kotak_bank', keys: ['kotak mahindra', 'kotak bank', 'kotak'] },
+        { id: 'dbs_bank', keys: ['dbs bank', 'digibank', 'dbs'] },
+        { id: 'sbi_bank', keys: ['state bank', 'sbi', 'upi user'] }
+      ];
+      let accountId = 'idfc_bank';
+      for (const r of rules) { if (r.keys.some(k => low.includes(k))) { accountId = r.id; break; } }
+
+      let category = 'Other';
+      if (/swiggy|zomato|blinkit|zepto|starbucks|cafe|restaurant/.test(low)) category = 'Food & Dining';
+      else if (/amazon|flipkart|myntra|ajio|shopping/.test(low)) category = 'Shopping';
+      else if (/uber|ola|petrol|fuel|metro|irctc/.test(low)) category = 'Travel & Fuel';
+      else if (/jio|airtel|electricity|bill|recharge|fiber/.test(low)) category = 'Bills & Recharge';
+      else if (/emi|loan|slice/.test(low)) category = 'EMI & Loan';
+      else if (/salary/.test(low)) category = 'Salary / Income';
+      else if (/refund|cashback/.test(low)) category = 'Cashback / Refund';
+      else if (/upi|trf|neft|imps/.test(low)) category = 'Transfer / UPI';
+
+      const merchMatch = text.match(/(?:trf\s+to|at|to|from|towards|for)\s+([A-Za-z0-9 &._-]{2,26}?)(?=\s+on|\s+refno|\.|,|$)/i);
+      const merchant = merchMatch ? merchMatch[1].trim() : getAccountInfo(accountId).name;
+      const dateMatch = text.match(/(\d{2})[-/](\d{2})[-/](\d{4})/);
+      const date = dateMatch ? `${dateMatch[3]}-${dateMatch[2]}-${dateMatch[1]}` : new Date().toISOString().slice(0, 10);
+      return { type: isCredit ? 'credit' : 'debit', amount, accountId, category, merchant, date };
+    }
+
+    function switchTab(tabId) {
+      state.activeTab = tabId;
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.add('hidden'));
+      document.getElementById(`tab-${tabId}`).classList.remove('hidden');
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const a = btn.dataset.tab === tabId;
+        btn.className = `nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5 ${a ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`;
+      });
+      document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
+        const a = btn.dataset.tab === tabId;
+        btn.className = `mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${a ? 'text-indigo-600' : 'text-slate-500'}`;
+      });
+      if (tabId === 'overview') renderOverview();
+      if (tabId === 'accounts') renderAccounts();
+      if (tabId === 'loans') renderLoans();
+      lucide.createIcons();
+    }
+
+    function updateAvailPreview() {
+      const lim = parseFloat(document.getElementById('eaLimit').value) || 0;
+      const out = parseFloat(document.getElementById('eaOutstanding').value) || 0;
+      const emi = parseFloat(document.getElementById('eaEmiOut').value) || 0;
+      document.getElementById('eaAvailPreview').textContent = `Available Limit: ${formatINR(Math.max(0, lim - out - emi))}`;
+    }
+
+    function downloadFile(content, filename, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = filename;
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      loadState();
+      populateDropdowns();
+      const today = new Date().toISOString().slice(0, 10);
+      document.getElementById('pDate').value = today;
+      document.getElementById('mDate').value = today;
+
+      switchTab('overview');
+      renderAccounts();
+      renderLoans();
+      setTimeout(() => syncFromGoogleSheet(false), 500);
+
+      document.querySelectorAll('.nav-btn, .mobile-nav-btn').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+      document.getElementById('syncSheetBtn').addEventListener('click', () => syncFromGoogleSheet(true));
+      document.getElementById('pushSheetBtn').addEventListener('click', pushStateToSheet);
+
+      document.querySelectorAll('.group-pill').forEach(btn => btn.addEventListener('click', () => {
+        state.groupFilter = btn.dataset.group; state.accountFilter = 'all'; renderOverview();
+      }));
+      document.getElementById('accountTabsRow').addEventListener('click', e => {
+        const b = e.target.closest('[data-acc-tab]'); if (!b) return;
+        state.accountFilter = b.dataset.accTab; renderOverview();
+      });
+      document.getElementById('monthFilter').addEventListener('change', e => { state.monthFilter = e.target.value; renderOverview(); });
+      document.getElementById('typeFilter').addEventListener('change', e => { state.typeFilter = e.target.value; renderOverview(); });
+      document.getElementById('txSearch').addEventListener('input', e => { state.search = e.target.value.trim(); renderOverview(); });
+
+      document.getElementById('txList').addEventListener('click', e => {
+        const b = e.target.closest('[data-del-tx]'); if (!b) return;
+        state.transactions = state.transactions.filter(t => t.id !== b.dataset.delTx);
+        saveState(); renderOverview(); showToast('Deleted from view');
+      });
+
+      // Edit Bank / Card Modals
+      document.getElementById('tab-accounts').addEventListener('click', e => {
+        const eb = e.target.closest('[data-edit-bank]');
+        const ec = e.target.closest('[data-edit-card]');
+        const modal = document.getElementById('editAccountModal');
+        if (eb) {
+          const bank = state.banks.find(x => x.id === eb.dataset.editBank); if (!bank) return;
+          document.getElementById('eaId').value = bank.id;
+          document.getElementById('eaGroup').value = 'bank';
+          document.getElementById('editAccTitle').textContent = `Edit ${bank.name}`;
+          document.getElementById('eaBalance').value = bank.balance || 0;
+          document.getElementById('eaBankWrap').classList.remove('hidden');
+          document.getElementById('eaCardWrap').classList.add('hidden');
+          modal.classList.remove('hidden'); modal.classList.add('flex');
+        } else if (ec) {
+          const card = state.cards.find(x => x.id === ec.dataset.editCard); if (!card) return;
+          document.getElementById('eaId').value = card.id;
+          document.getElementById('eaGroup').value = 'card';
+          document.getElementById('editAccTitle').textContent = `Edit ${card.name}`;
+          document.getElementById('eaLimit').value = card.limit || 0;
+          document.getElementById('eaOutstanding').value = card.outstanding || 0;
+          document.getElementById('eaDueDate').value = card.dueDate || '';
+          document.getElementById('eaEmiOut').value = card.emiOutstanding || 0;
+          document.getElementById('eaEmiMonthly').value = card.emiMonthly || 0;
+          document.getElementById('eaEmiTotalMonths').value = card.emiTotalMonths || 0;
+          document.getElementById('eaEmiRemMonths').value = card.emiRemMonths || 0;
+          updateAvailPreview();
+          document.getElementById('eaBankWrap').classList.add('hidden');
+          document.getElementById('eaCardWrap').classList.remove('hidden');
+          modal.classList.remove('hidden'); modal.classList.add('flex');
+        }
+      });
+
+      ['eaLimit', 'eaOutstanding', 'eaEmiOut'].forEach(id => document.getElementById(id).addEventListener('input', updateAvailPreview));
+      document.getElementById('closeEditAccBtn').addEventListener('click', () => {
+        const m = document.getElementById('editAccountModal'); m.classList.add('hidden'); m.classList.remove('flex');
+      });
+
+      document.getElementById('editAccForm').addEventListener('submit', e => {
+        e.preventDefault();
+        const id = document.getElementById('eaId').value;
+        const grp = document.getElementById('eaGroup').value;
+        if (grp === 'bank') {
+          const b = state.banks.find(x => x.id === id);
+          if (b) b.balance = parseFloat(document.getElementById('eaBalance').value) || 0;
+        } else {
+          const c = state.cards.find(x => x.id === id);
+          if (c) {
+            c.limit = parseFloat(document.getElementById('eaLimit').value) || 0;
+            c.outstanding = parseFloat(document.getElementById('eaOutstanding').value) || 0;
+            c.dueDate = document.getElementById('eaDueDate').value.trim();
+            c.emiOutstanding = parseFloat(document.getElementById('eaEmiOut').value) || 0;
+            c.emiMonthly = parseFloat(document.getElementById('eaEmiMonthly').value) || 0;
+            c.emiTotalMonths = parseInt(document.getElementById('eaEmiTotalMonths').value, 10) || 0;
+            c.emiRemMonths = parseInt(document.getElementById('eaEmiRemMonths').value, 10) || 0;
+          }
+        }
+        saveState(); renderAccounts(); renderOverview();
+        const m = document.getElementById('editAccountModal'); m.classList.add('hidden'); m.classList.remove('flex');
+        pushStateToSheet();
+      });
+
+      // Loans / Slice Borrow
+      const loanModal = document.getElementById('loanModal');
+      document.getElementById('openAddLoanBtn').addEventListener('click', () => {
+        document.getElementById('loanForm').reset();
+        document.getElementById('lId').value = '';
+        document.getElementById('loanModalTitle').textContent = 'Add Borrow / Loan / EMI';
+        loanModal.classList.remove('hidden'); loanModal.classList.add('flex');
+      });
+      document.getElementById('closeLoanModalBtn').addEventListener('click', () => {
+        loanModal.classList.add('hidden'); loanModal.classList.remove('flex');
+      });
+      document.getElementById('editSliceLimitBtn').addEventListener('click', () => {
+        document.getElementById('loanForm').reset();
+        document.getElementById('lId').value = '__slice_limit__';
+        document.getElementById('lProvider').value = 'Slice';
+        document.getElementById('lName').value = 'Slice Borrow Limit';
+        document.getElementById('lOutstanding').value = state.sliceLimit;
+        document.getElementById('lEmi').value = 0;
+        document.getElementById('loanModalTitle').textContent = 'Edit Slice Total Limit (put in Remaining)';
+        loanModal.classList.remove('hidden'); loanModal.classList.add('flex');
+      });
+
+      document.getElementById('loanForm').addEventListener('submit', e => {
+        e.preventDefault();
+        const id = document.getElementById('lId').value;
+        if (id === '__slice_limit__') {
+          state.sliceLimit = parseFloat(document.getElementById('lOutstanding').value) || 28500;
+        } else {
+          const obj = {
+            id: id || ('loan_' + Date.now()),
+            provider: document.getElementById('lProvider').value,
+            name: document.getElementById('lName').value.trim(),
+            outstanding: parseFloat(document.getElementById('lOutstanding').value) || 0,
+            emi: parseFloat(document.getElementById('lEmi').value) || 0,
+            totalMonths: parseInt(document.getElementById('lTotalMonths').value, 10) || 0,
+            remMonths: parseInt(document.getElementById('lRemMonths').value, 10) || 0,
+            dueDate: document.getElementById('lDueDate').value.trim()
+          };
+          if (id) {
+            const idx = state.loans.findIndex(x => x.id === id);
+            if (idx >= 0) state.loans[idx] = obj;
+          } else {
+            state.loans.push(obj);
+          }
+        }
+        saveState(); renderLoans(); renderOverview();
+        loanModal.classList.add('hidden'); loanModal.classList.remove('flex');
+        pushStateToSheet();
+      });
+
+      document.getElementById('loansGrid').addEventListener('click', e => {
+        const el = e.target.closest('[data-edit-loan]');
+        const dl = e.target.closest('[data-del-loan]');
+        if (el) {
+          const l = state.loans.find(x => x.id === el.dataset.editLoan); if (!l) return;
+          document.getElementById('lId').value = l.id;
+          document.getElementById('lProvider').value = l.provider;
+          document.getElementById('lName').value = l.name;
+          document.getElementById('lOutstanding').value = l.outstanding;
+          document.getElementById('lEmi').value = l.emi;
+          document.getElementById('lTotalMonths').value = l.totalMonths || '';
+          document.getElementById('lRemMonths').value = l.remMonths || '';
+          document.getElementById('lDueDate').value = l.dueDate || '';
+          document.getElementById('loanModalTitle').textContent = `Edit ${l.name}`;
+          loanModal.classList.remove('hidden'); loanModal.classList.add('flex');
+        } else if (dl) {
+          state.loans = state.loans.filter(x => x.id !== dl.dataset.delLoan);
+          saveState(); renderLoans(); renderOverview(); pushStateToSheet();
+        }
+      });
+
+      // Add Transaction Modal
+      const addModal = document.getElementById('addModal');
+      document.getElementById('openAddModalBtn').addEventListener('click', () => { addModal.classList.remove('hidden'); addModal.classList.add('flex'); });
+      document.getElementById('closeAddModalBtn').addEventListener('click', () => { addModal.classList.add('hidden'); addModal.classList.remove('flex'); });
+      document.getElementById('modalForm').addEventListener('submit', e => {
+        e.preventDefault();
+        state.transactions.unshift({
+          id: 'tx_' + Date.now(),
+          type: document.getElementById('mType').value,
+          amount: parseFloat(document.getElementById('mAmount').value) || 0,
+          accountId: document.getElementById('mAccount').value,
+          date: document.getElementById('mDate').value,
+          merchant: document.getElementById('mMerchant').value.trim(),
+          category: document.getElementById('mCategory').value,
+          source: 'Manual'
+        });
+        saveState(); renderOverview(); renderAccounts();
+        addModal.classList.add('hidden'); addModal.classList.remove('flex');
+        showToast('Entry added!');
+      });
+
+      // Parser
+      document.getElementById('parseSmsBtn').addEventListener('click', () => {
+        const txt = document.getElementById('smsInput').value.trim(); if (!txt) return;
+        const p = parseSmsText(txt);
+        document.getElementById('pType').value = p.type;
+        document.getElementById('pAmount').value = p.amount;
+        document.getElementById('pAccount').value = p.accountId;
+        document.getElementById('pDate').value = p.date;
+        document.getElementById('pMerchant').value = p.merchant;
+        document.getElementById('pCategory').value = p.category;
+        showToast('Parsed! Check & Save.');
+      });
+      document.getElementById('clearSmsBtn').addEventListener('click', () => { document.getElementById('smsInput').value = ''; });
+      document.getElementById('parsedForm').addEventListener('submit', e => {
+        e.preventDefault();
+        state.transactions.unshift({
+          id: 'tx_' + Date.now(),
+          type: document.getElementById('pType').value,
+          amount: parseFloat(document.getElementById('pAmount').value) || 0,
+          accountId: document.getElementById('pAccount').value,
+          date: document.getElementById('pDate').value,
+          merchant: document.getElementById('pMerchant').value.trim(),
+          category: document.getElementById('pCategory').value,
+          source: 'SMS'
+        });
+        saveState(); renderOverview(); renderAccounts();
+        document.getElementById('smsInput').value = '';
+        showToast('Entry saved!');
+      });
+
+      // Export / Import
+      document.getElementById('exportCsvBtn').addEventListener('click', () => {
+        const rows = [['Date', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source']];
+        state.transactions.forEach(t => rows.push([t.date, t.type, t.amount, getAccountInfo(t.accountId).name, t.merchant, t.category, t.source || 'Manual']));
+        downloadFile(rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_expenses.csv', 'text/csv');
+      });
+      document.getElementById('exportJsonBtn').addEventListener('click', () => {
+        downloadFile(JSON.stringify({ sliceLimit: state.sliceLimit, banks: state.banks, cards: state.cards, loans: state.loans, transactions: state.transactions }, null, 2), 'mymoney_backup.json', 'application/json');
+      });
+      document.getElementById('importJsonInput').addEventListener('change', e => {
+        const f = e.target.files[0]; if (!f) return;
+        const r = new FileReader();
+        r.onload = ev => {
+          try {
+            const d = JSON.parse(ev.target.result);
+            if (d.banks) state.banks = d.banks;
+            if (d.cards) state.cards = d.cards;
+            if (d.loans) state.loans = d.loans;
+            if (d.sliceLimit) state.sliceLimit = d.sliceLimit;
+            if (d.transactions) state.transactions = d.transactions;
+            saveState(); renderOverview(); renderAccounts(); renderLoans(); pushStateToSheet();
+            showToast('Backup restored & synced!');
+          } catch (err) { showToast('Invalid JSON file'); }
+        };
+        r.readAsText(f); e.target.value = '';
+      });
     });
-    t.addLabel(label);
-  });
-}
-
-// 4) Run once manually to clean existing duplicates from Sheet
-function cleanExistingDuplicates() {
-  const sh = getDashboardSheet_();
-  const data = sh.getDataRange().getValues();
-  if (data.length < 2) return;
-  const header = data[0];
-  const seen = new Set();
-  const kept = [header];
-  for (let i = 1; i < data.length; i++) {
-    const r = data[i];
-    const merch = String(r[5] || '').toLowerCase();
-    if (merch.includes('view the below e-mailer') || merch.includes('choosing dbs')) continue;
-    const key = [normDate_(r[0]), String(r[2]), Number(r[3]).toFixed(2), String(r[4])].join('|');
-    if (seen.has(key)) continue;
-    seen.add(key);
-    kept.push(r);
-  }
-  sh.clearContents();
-  sh.getRange(1, 1, kept.length, header.length).setValues(kept);
-}
+  </script>
+</body>
+</html>
