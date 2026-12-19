@@ -565,7 +565,7 @@
   </div>
 
   <script>
-    const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbzOf9J6uFZTaubl4w2OLjggp72Wdn7i4t1LAVKPtxrVYl0UyMmXrUqYklXiNycfufNr/exec';
+    const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwlQTwW3B35gA1M12iUPoi1ILXbca73I/exec';
     const STORAGE_KEY = 'mymoney_live_v2';
 
     const DEFAULT_BANKS = [
@@ -670,8 +670,33 @@
       return getAllAccountsList().find(a => a.id === id) || { id: 'other', name: id || 'Other', group: 'bank', color: '#64748b' };
     }
 
+    const AXIS_SHARED_IDS = ['axis_flipkart', 'axis_neo', 'axis_amaze'];
+    function isAxisShared(c) { return AXIS_SHARED_IDS.includes(c.id); }
+
+    function getAxisSharedLimit() {
+      const first = state.cards.find(x => isAxisShared(x));
+      return first ? (Number(first.limit) || 0) : 17000;
+    }
+
+    function getAxisSharedUsed(excludeId = null, overrideUsed = 0) {
+      return state.cards.reduce((sum, x) => {
+        if (!isAxisShared(x)) return sum;
+        if (x.id === excludeId) return sum + overrideUsed;
+        return sum + (Number(x.outstanding) || 0) + (Number(x.emiOutstanding) || 0);
+      }, 0);
+    }
+
     function getCardAvailable(c) {
+      if (isAxisShared(c)) {
+        return Math.max(0, getAxisSharedLimit() - getAxisSharedUsed());
+      }
       return Math.max(0, (Number(c.limit) || 0) - (Number(c.outstanding) || 0) - (Number(c.emiOutstanding) || 0));
+    }
+
+    function getTotalCardAvailable() {
+      const nonAxisAvail = state.cards.filter(c => !isAxisShared(c)).reduce((s, c) => s + getCardAvailable(c), 0);
+      const axisAvail = Math.max(0, getAxisSharedLimit() - getAxisSharedUsed());
+      return nonAxisAvail + axisAvail;
     }
 
     function getCurrentMonthKey() {
@@ -724,7 +749,7 @@
 
       const totalBankBal = state.banks.reduce((s, b) => s + (Number(b.balance) || 0), 0);
       const totalCardOut = state.cards.reduce((s, c) => s + (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0), 0);
-      const totalCardAvail = state.cards.reduce((s, c) => s + getCardAvailable(c), 0);
+      const totalCardAvail = getTotalCardAvailable();
       const totalLoansOut = state.loans.reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
 
       const credits = txs.filter(t => t.type === 'credit');
@@ -823,11 +848,13 @@
       const container = document.getElementById('overviewCardsRow');
       if (!container) return;
       container.innerHTML = state.cards.map(c => {
+        const shared = isAxisShared(c);
         const out = Number(c.outstanding) || 0;
         const emiOut = Number(c.emiOutstanding) || 0;
-        const totalUsed = out + emiOut;
+        const totalUsed = shared ? getAxisSharedUsed() : (out + emiOut);
+        const effLimit = shared ? getAxisSharedLimit() : (Number(c.limit) || 0);
         const avail = getCardAvailable(c);
-        const pct = c.limit > 0 ? Math.min(100, Math.round((totalUsed / c.limit) * 100)) : 0;
+        const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
         const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
         return `
           <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-1.5">
@@ -836,10 +863,10 @@
                 <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color}"></span>
                 <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(c.name)}</p>
               </div>
-              <span class="text-[10px] font-semibold text-slate-400 shrink-0">${pct}%</span>
+              <span class="text-[10px] font-semibold ${shared ? 'text-fuchsia-700 bg-fuchsia-50 px-1.5 py-0.5 rounded' : 'text-slate-400'} shrink-0">${shared ? 'Shared ' + pct + '%' : pct + '%'}</span>
             </div>
             <div>
-              <p class="text-[10px] text-slate-500">Available Limit</p>
+              <p class="text-[10px] text-slate-500">${shared ? 'Shared Available Limit' : 'Available Limit'}</p>
               <p class="text-lg font-bold text-emerald-700">${formatINR(avail)}</p>
             </div>
             <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
@@ -879,9 +906,11 @@
       }).join('');
 
       document.getElementById('cardsGrid').innerHTML = state.cards.map(c => {
-        const totalUsed = (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0);
+        const shared = isAxisShared(c);
+        const effLimit = shared ? getAxisSharedLimit() : (Number(c.limit) || 0);
+        const totalUsed = shared ? getAxisSharedUsed() : ((Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0));
         const avail = getCardAvailable(c);
-        const pct = c.limit > 0 ? Math.min(100, Math.round((totalUsed / c.limit) * 100)) : 0;
+        const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
         const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
         const hasEmi = Number(c.emiOutstanding) > 0;
         return `
@@ -892,13 +921,13 @@
                   <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color}"></span>
                   <p class="text-sm font-bold text-slate-900 truncate">${escapeHtml(c.name)}</p>
                 </div>
-                <p class="text-[11px] text-slate-500 mt-0.5">Due: ${escapeHtml(c.dueDate || 'Not set')} • Limit: ${formatINR(c.limit)}</p>
+                <p class="text-[11px] text-slate-500 mt-0.5">Due: ${escapeHtml(c.dueDate || 'Not set')} • ${shared ? 'Shared Limit' : 'Limit'}: ${formatINR(effLimit)}</p>
               </div>
               <button data-edit-card="${c.id}" class="text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg shrink-0">Edit</button>
             </div>
             <div class="grid grid-cols-2 gap-2 pt-1">
               <div class="bg-emerald-50 rounded-xl px-2.5 py-1.5">
-                <p class="text-[10px] text-emerald-700 font-medium">Available</p>
+                <p class="text-[10px] text-emerald-700 font-medium">${shared ? 'Shared Avail' : 'Available'}</p>
                 <p class="text-sm font-bold text-emerald-800">${formatINR(avail)}</p>
               </div>
               <div class="bg-rose-50 rounded-xl px-2.5 py-1.5">
@@ -985,6 +1014,44 @@
       } catch (e) {
         showToast('Saved locally — Sheet push failed.');
       }
+    }
+
+    async function pushTxToSheet(tx) {
+      try {
+        await fetch(SHEET_API_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'addTx',
+            date: tx.date,
+            type: tx.type === 'credit' ? 'Credit' : 'Debit',
+            amount: tx.amount,
+            accountName: getAccountInfo(tx.accountId).name,
+            merchant: tx.merchant,
+            category: tx.category,
+            source: tx.source || 'Manual'
+          })
+        });
+      } catch (e) {}
+    }
+
+    async function deleteTxFromSheet(tx) {
+      if (!tx) return;
+      try {
+        await fetch(SHEET_API_URL, {
+          method: 'POST',
+          mode: 'no-cors',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'deleteTx',
+            date: tx.date,
+            type: tx.type === 'credit' ? 'Credit' : 'Debit',
+            amount: tx.amount,
+            accountName: getAccountInfo(tx.accountId).name
+          })
+        });
+      } catch (e) {}
     }
 
     async function syncFromGoogleSheet(showMsg = false) {
@@ -1098,10 +1165,16 @@
     }
 
     function updateAvailPreview() {
+      const id = document.getElementById('eaId').value;
       const lim = parseFloat(document.getElementById('eaLimit').value) || 0;
       const out = parseFloat(document.getElementById('eaOutstanding').value) || 0;
       const emi = parseFloat(document.getElementById('eaEmiOut').value) || 0;
-      document.getElementById('eaAvailPreview').textContent = `Available Limit: ${formatINR(Math.max(0, lim - out - emi))}`;
+      if (AXIS_SHARED_IDS.includes(id)) {
+        const sharedUsed = getAxisSharedUsed(id, out + emi);
+        document.getElementById('eaAvailPreview').textContent = `Axis Shared Available: ${formatINR(Math.max(0, lim - sharedUsed))} (Total Axis Used: ${formatINR(sharedUsed)})`;
+      } else {
+        document.getElementById('eaAvailPreview').textContent = `Available Limit: ${formatINR(Math.max(0, lim - out - emi))}`;
+      }
     }
 
     function downloadFile(content, filename, mime) {
@@ -1142,8 +1215,10 @@
 
       document.getElementById('txList').addEventListener('click', e => {
         const b = e.target.closest('[data-del-tx]'); if (!b) return;
+        const target = state.transactions.find(t => t.id === b.dataset.delTx);
         state.transactions = state.transactions.filter(t => t.id !== b.dataset.delTx);
-        saveState(); renderOverview(); showToast('Deleted from view');
+        saveState(); renderOverview(); deleteTxFromSheet(target);
+        showToast('Deleted & synced to Sheet!');
       });
 
       // Edit Bank / Card Modals
@@ -1194,7 +1269,12 @@
         } else {
           const c = state.cards.find(x => x.id === id);
           if (c) {
-            c.limit = parseFloat(document.getElementById('eaLimit').value) || 0;
+            const newLim = parseFloat(document.getElementById('eaLimit').value) || 0;
+            if (isAxisShared(c)) {
+              state.cards.forEach(x => { if (isAxisShared(x)) x.limit = newLim; });
+            } else {
+              c.limit = newLim;
+            }
             c.outstanding = parseFloat(document.getElementById('eaOutstanding').value) || 0;
             c.dueDate = document.getElementById('eaDueDate').value.trim();
             c.emiOutstanding = parseFloat(document.getElementById('eaEmiOut').value) || 0;
@@ -1285,7 +1365,7 @@
       document.getElementById('closeAddModalBtn').addEventListener('click', () => { addModal.classList.add('hidden'); addModal.classList.remove('flex'); });
       document.getElementById('modalForm').addEventListener('submit', e => {
         e.preventDefault();
-        state.transactions.unshift({
+        const newTx = {
           id: 'tx_' + Date.now(),
           type: document.getElementById('mType').value,
           amount: parseFloat(document.getElementById('mAmount').value) || 0,
@@ -1294,10 +1374,12 @@
           merchant: document.getElementById('mMerchant').value.trim(),
           category: document.getElementById('mCategory').value,
           source: 'Manual'
-        });
+        };
+        state.transactions.unshift(newTx);
         saveState(); renderOverview(); renderAccounts();
         addModal.classList.add('hidden'); addModal.classList.remove('flex');
-        showToast('Entry added!');
+        pushTxToSheet(newTx);
+        showToast('Entry added & synced to Sheet!');
       });
 
       // Parser
@@ -1315,7 +1397,7 @@
       document.getElementById('clearSmsBtn').addEventListener('click', () => { document.getElementById('smsInput').value = ''; });
       document.getElementById('parsedForm').addEventListener('submit', e => {
         e.preventDefault();
-        state.transactions.unshift({
+        const newTx = {
           id: 'tx_' + Date.now(),
           type: document.getElementById('pType').value,
           amount: parseFloat(document.getElementById('pAmount').value) || 0,
@@ -1324,10 +1406,12 @@
           merchant: document.getElementById('pMerchant').value.trim(),
           category: document.getElementById('pCategory').value,
           source: 'SMS'
-        });
+        };
+        state.transactions.unshift(newTx);
         saveState(); renderOverview(); renderAccounts();
         document.getElementById('smsInput').value = '';
-        showToast('Entry saved!');
+        pushTxToSheet(newTx);
+        showToast('Entry saved & synced to Sheet!');
       });
 
       // Export / Import
