@@ -28,7 +28,7 @@
         radial-gradient(at 100% 0%, rgba(196, 181, 253, 0.50) 0px, transparent 48%),
         radial-gradient(at 85% 95%, rgba(153, 246, 228, 0.45) 0px, transparent 50%),
         radial-gradient(at 10% 85%, rgba(186, 230, 253, 0.50) 0px, transparent 50%);
-      background-attachment: fixed;
+      background-repeat: no-repeat;
     }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
@@ -40,11 +40,9 @@
       box-shadow: 0 4px 24px rgba(15, 23, 42, 0.06);
     }
     .card-shadow {
-      background: rgba(255, 255, 255, 0.56) !important;
-      backdrop-filter: blur(20px) saturate(180%);
-      -webkit-backdrop-filter: blur(20px) saturate(180%);
-      border: 1px solid rgba(255, 255, 255, 0.78) !important;
-      box-shadow: 0 8px 28px rgba(30, 41, 59, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      background: rgba(255, 255, 255, 0.80) !important;
+      border: 1px solid rgba(255, 255, 255, 0.92) !important;
+      box-shadow: 0 8px 28px rgba(30, 41, 59, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.95);
       transition: transform 0.18s ease, box-shadow 0.18s ease;
     }
     .card-shadow:hover {
@@ -55,6 +53,42 @@
       backdrop-filter: blur(24px) saturate(180%);
       -webkit-backdrop-filter: blur(24px) saturate(180%);
       border: 1px solid rgba(255, 255, 255, 0.88);
+    }
+    @keyframes slideInLeft {
+      0% { opacity: 0; transform: translateX(-28px) scale(0.97); }
+      100% { opacity: 1; transform: translateX(0) scale(1); }
+    }
+    @keyframes fadeUp {
+      0% { opacity: 0; transform: translateY(14px); }
+      100% { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes pillPop {
+      0% { transform: scale(0.94); }
+      100% { transform: scale(1); }
+    }
+    .anim-slide-left {
+      animation: slideInLeft 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .anim-fade-up {
+      animation: fadeUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+    .anim-fade-up-delay {
+      animation: fadeUp 0.38s cubic-bezier(0.22, 1, 0.36, 1) 0.06s both;
+    }
+    .acc-card-btn {
+      cursor: pointer;
+    }
+    .acc-card-btn:hover {
+      transform: translateY(-2px);
+    }
+    .acc-card-btn:active {
+      transform: scale(0.98);
+    }
+    .acc-tab-pill {
+      transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .acc-tab-pill:active {
+      transform: scale(0.95);
     }
   </style>
 </head>
@@ -159,8 +193,23 @@
         </div>
       </div>
 
+      <!-- Individual Bank / Card Filter Tabs (fixed right under top 4 KPI cards) -->
+      <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-xs font-bold text-slate-700">Filter by Individual Bank / Card / Loan</p>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="selectedAccountBadge" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-lg">Showing: All</span>
+            <button id="clearAccountFilterBtn" class="hidden text-[11px] font-semibold text-rose-600 bg-rose-50 hover:bg-rose-100 px-2 py-0.5 rounded-lg transition-all">✕ All</button>
+          </div>
+        </div>
+        <div id="accountTabsRow" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"></div>
+      </div>
+
+      <!-- Animated Single-Account Spotlight (slides in from left when an account is selected) -->
+      <div id="accountSpotlight" class="hidden"></div>
+
       <!-- All 4 Banks Snapshot: Current Balance + Current Month Spend -->
-      <div>
+      <div id="overviewBanksSection" class="transition-all duration-300">
         <div class="flex items-center justify-between mb-2">
           <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">Banks — Balance & Is Mahine Spend</h2>
           <span id="currentMonthLabel" class="text-[11px] font-semibold text-indigo-600"></span>
@@ -168,29 +217,20 @@
         <div id="overviewBanksRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
       </div>
 
-      <!-- Individual Bank / Card Filter Tabs -->
-      <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <p class="text-xs font-bold text-slate-700">Filter by Individual Bank / Card / Loan</p>
-          <span id="selectedAccountBadge" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-lg">Showing: All</span>
-        </div>
-        <div id="accountTabsRow" class="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1"></div>
-      </div>
-
       <!-- All 8 Credit Cards Snapshot (same clean style as Banks) -->
-      <div>
+      <div id="overviewCardsSection" class="transition-all duration-300">
         <div class="flex items-center justify-between mb-2">
           <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500">Credit Cards — Available Limit &amp; Outstanding</h2>
-          <span id="netFlowBadge" class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">Net: ₹0</span>
+          <span id="totalCardsAvailBadge" class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70">Avail: ₹0</span>
         </div>
         <div id="overviewCardsRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
       </div>
 
       <!-- Transactions List -->
-      <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow border border-slate-100">
+      <div id="overviewTxSection" class="bg-white rounded-2xl p-4 sm:p-5 card-shadow border border-slate-100">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
-            <h2 class="text-sm font-bold text-slate-900">Transactions</h2>
+            <h2 id="txSectionTitle" class="text-sm font-bold text-slate-900">Transactions</h2>
             <p id="txCountLabel" class="text-xs text-slate-500">0 transactions</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto">
@@ -747,21 +787,23 @@
       const txs = getFilteredTransactions();
       const curMonth = state.monthFilter !== 'all' ? state.monthFilter : getCurrentMonthKey();
 
+      // Top 4 KPI cards stay fixed with overall totals
       const totalBankBal = state.banks.reduce((s, b) => s + (Number(b.balance) || 0), 0);
       const totalCardOut = state.cards.reduce((s, c) => s + (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0), 0);
       const totalCardAvail = getTotalCardAvailable();
       const totalLoansOut = state.loans.reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
 
-      const credits = txs.filter(t => t.type === 'credit');
-      const debits = txs.filter(t => t.type === 'debit');
-      const sumCredit = credits.reduce((s, t) => s + Number(t.amount || 0), 0);
-      const sumDebit = debits.reduce((s, t) => s + Number(t.amount || 0), 0);
+      const allPeriodTxs = state.transactions.filter(t => state.monthFilter === 'all' || (t.date || '').startsWith(state.monthFilter));
+      const allCredits = allPeriodTxs.filter(t => t.type === 'credit');
+      const allDebits = allPeriodTxs.filter(t => t.type === 'debit');
+      const allSumCredit = allCredits.reduce((s, t) => s + Number(t.amount || 0), 0);
+      const allSumDebit = allDebits.reduce((s, t) => s + Number(t.amount || 0), 0);
 
       document.getElementById('kpiBankBalance').textContent = formatINR(totalBankBal);
-      document.getElementById('kpiCredits').textContent = formatINR(sumCredit);
-      document.getElementById('kpiCreditCount').textContent = `${credits.length} credit`;
-      document.getElementById('kpiDebits').textContent = formatINR(sumDebit);
-      document.getElementById('kpiDebitCount').textContent = `${debits.length} debit`;
+      document.getElementById('kpiCredits').textContent = formatINR(allSumCredit);
+      document.getElementById('kpiCreditCount').textContent = `${allCredits.length} credit`;
+      document.getElementById('kpiDebits').textContent = formatINR(allSumDebit);
+      document.getElementById('kpiDebitCount').textContent = `${allDebits.length} debit`;
       document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut);
       document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)}`;
 
@@ -769,27 +811,17 @@
       const [cy, cm] = curMonth.split('-');
       document.getElementById('currentMonthLabel').textContent = new Date(Number(cy), Number(cm) - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' });
 
-      // All 4 Banks Snapshot (Balance + Current Month Used)
-      document.getElementById('overviewBanksRow').innerHTML = state.banks.map(b => {
-        const monthSpend = state.transactions
-          .filter(t => t.accountId === b.id && t.type === 'debit' && (t.date || '').startsWith(curMonth))
-          .reduce((s, t) => s + Number(t.amount || 0), 0);
-        return `
-          <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100">
-            <div class="flex items-center gap-2 mb-1.5">
-              <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${b.color}"></span>
-              <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(b.name)}</p>
-            </div>
-            <p class="text-lg font-bold text-slate-900">${formatINR(b.balance)}</p>
-            <p class="text-[11px] text-rose-600 font-medium mt-0.5">Used: ${formatINR(monthSpend)}</p>
-          </div>`;
-      }).join('');
+      // Total Credit Card Available Limit badge (replaces confusing Net: +₹0)
+      const availBadge = document.getElementById('totalCardsAvailBadge');
+      if (availBadge) {
+        availBadge.textContent = `Total Avail: ${formatINR(totalCardAvail)}`;
+      }
 
       // Group Pills
       document.querySelectorAll('.group-pill').forEach(btn => {
         const active = btn.dataset.group === state.groupFilter;
         btn.className = `group-pill px-3.5 py-1.5 rounded-full text-xs font-semibold border transition-all whitespace-nowrap ${
-          active ? 'bg-slate-900 text-white border-slate-900' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+          active ? 'bg-slate-900 text-white border-slate-900 shadow-sm' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
         }`;
       });
 
@@ -797,31 +829,72 @@
       const allAccs = getAllAccountsList();
       const visible = state.groupFilter === 'all' ? allAccs : allAccs.filter(a => a.group === state.groupFilter);
       document.getElementById('accountTabsRow').innerHTML = [
-        `<button data-acc-tab="all" class="px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap ${state.accountFilter === 'all' ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-600 border-slate-200'}">All</button>`
+        `<button data-acc-tab="all" class="acc-tab-pill px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap ${state.accountFilter === 'all' ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'}">All</button>`
       ].concat(visible.map(a => {
         const active = state.accountFilter === a.id;
-        return `<button data-acc-tab="${a.id}" class="px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap flex items-center gap-1.5 ${active ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-200'}"><span class="w-2 h-2 rounded-full" style="background:${active ? '#fff' : a.color}"></span>${escapeHtml(a.name)}</button>`;
+        return `<button data-acc-tab="${a.id}" class="acc-tab-pill px-3 py-1.5 rounded-xl text-xs font-semibold border whitespace-nowrap flex items-center gap-1.5 ${active ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'}"><span class="w-2 h-2 rounded-full" style="background:${active ? '#fff' : a.color}"></span>${escapeHtml(a.name)}</button>`;
       })).join('');
-      document.getElementById('selectedAccountBadge').textContent = state.accountFilter === 'all' ? 'Showing: All' : 'Showing: ' + getAccountInfo(state.accountFilter).name;
 
-      // Net badge & Cards
-      const net = sumCredit - sumDebit;
-      const badge = document.getElementById('netFlowBadge');
-      badge.textContent = `Net: ${net >= 0 ? '+' : '-'}${formatINR(Math.abs(net))}`;
-      badge.className = `text-xs font-semibold px-2.5 py-1 rounded-full ${net >= 0 ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`;
-      renderOverviewCards();
+      const isSingle = state.accountFilter !== 'all';
+      const selectedInfo = isSingle ? getAccountInfo(state.accountFilter) : null;
+      document.getElementById('selectedAccountBadge').textContent = isSingle ? `Focused: ${selectedInfo.name}` : 'Showing: All';
+      const clearBtn = document.getElementById('clearAccountFilterBtn');
+      if (clearBtn) clearBtn.classList.toggle('hidden', !isSingle);
 
-      // Transactions list
-      document.getElementById('txCountLabel').textContent = `${txs.length} transactions`;
+      // Show either Animated Single-Account Spotlight OR full Banks/Cards overview
+      const banksSec = document.getElementById('overviewBanksSection');
+      const cardsSec = document.getElementById('overviewCardsSection');
+      const spotlightEl = document.getElementById('accountSpotlight');
+      const txSec = document.getElementById('overviewTxSection');
+      const txTitle = document.getElementById('txSectionTitle');
+
+      if (isSingle) {
+        banksSec.classList.add('hidden');
+        cardsSec.classList.add('hidden');
+        spotlightEl.classList.remove('hidden');
+        renderAccountSpotlight(state.accountFilter, txs, curMonth);
+        txTitle.textContent = `${selectedInfo.name} — Transactions`;
+        // Re-trigger smooth animation on transaction panel
+        txSec.classList.remove('anim-fade-up-delay');
+        void txSec.offsetWidth;
+        txSec.classList.add('anim-fade-up-delay');
+      } else {
+        spotlightEl.classList.add('hidden');
+        spotlightEl.innerHTML = '';
+        banksSec.classList.toggle('hidden', state.groupFilter === 'card' || state.groupFilter === 'loan');
+        cardsSec.classList.toggle('hidden', state.groupFilter === 'bank' || state.groupFilter === 'loan');
+        txTitle.textContent = state.groupFilter === 'all' ? 'Transactions' : `${state.groupFilter === 'bank' ? 'Bank' : state.groupFilter === 'card' ? 'Credit Card' : 'Slice & Loan'} Transactions`;
+
+        // All 4 Banks Snapshot (clickable to focus)
+        document.getElementById('overviewBanksRow').innerHTML = state.banks.map(b => {
+          const monthSpend = state.transactions
+            .filter(t => t.accountId === b.id && t.type === 'debit' && (t.date || '').startsWith(curMonth))
+            .reduce((s, t) => s + Number(t.amount || 0), 0);
+          return `
+            <button type="button" data-focus-acc="${b.id}" class="acc-card-btn text-left w-full bg-white rounded-2xl p-3.5 card-shadow border border-slate-100">
+              <div class="flex items-center gap-2 mb-1.5">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${b.color}"></span>
+                <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(b.name)}</p>
+              </div>
+              <p class="text-lg font-bold text-slate-900">${formatINR(b.balance)}</p>
+              <p class="text-[11px] text-rose-600 font-medium mt-0.5">Used: ${formatINR(monthSpend)}</p>
+            </button>`;
+        }).join('');
+
+        renderOverviewCards();
+      }
+
+      // Transactions list (already filtered by accountFilter, groupFilter, month, type, search)
+      document.getElementById('txCountLabel').textContent = `${txs.length} transaction${txs.length === 1 ? '' : 's'}`;
       const list = document.getElementById('txList');
       if (txs.length === 0) {
-        list.innerHTML = `<div class="py-10 text-center text-sm text-slate-400">No transactions for this filter.</div>`;
+        list.innerHTML = `<div class="py-10 text-center text-sm text-slate-400">${isSingle ? `${escapeHtml(selectedInfo.name)} ke liye is filter mein koi transactions nahi hain.` : 'No transactions for this filter.'}</div>`;
       } else {
         list.innerHTML = txs.map(t => {
           const info = getAccountInfo(t.accountId);
           const isCr = t.type === 'credit';
           return `
-            <div class="py-3 flex items-center justify-between gap-3">
+            <div class="py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 px-1 rounded-xl transition-colors">
               <div class="flex items-center gap-3 min-w-0">
                 <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isCr ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}">
                   <i data-lucide="${isCr ? 'arrow-down-left' : 'arrow-up-right'}" class="w-4 h-4"></i>
@@ -844,6 +917,197 @@
       lucide.createIcons();
     }
 
+    function renderAccountSpotlight(accId, filteredTxs, curMonth) {
+      const wrap = document.getElementById('accountSpotlight');
+      if (!wrap) return;
+      const bank = state.banks.find(b => b.id === accId);
+      const card = state.cards.find(c => c.id === accId);
+      const sumCr = filteredTxs.filter(t => t.type === 'credit').reduce((s, t) => s + Number(t.amount || 0), 0);
+      const sumDr = filteredTxs.filter(t => t.type === 'debit').reduce((s, t) => s + Number(t.amount || 0), 0);
+      const net = sumCr - sumDr;
+      const monthLabel = (() => {
+        const [cy, cm] = curMonth.split('-');
+        return new Date(Number(cy), Number(cm) - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' });
+      })();
+
+      let leftCardHtml = '';
+      let rightSummaryHtml = '';
+
+      if (bank) {
+        const monthSpend = state.transactions
+          .filter(t => t.accountId === bank.id && t.type === 'debit' && (t.date || '').startsWith(curMonth))
+          .reduce((s, t) => s + Number(t.amount || 0), 0);
+        const monthCr = state.transactions
+          .filter(t => t.accountId === bank.id && t.type === 'credit' && (t.date || '').startsWith(curMonth))
+          .reduce((s, t) => s + Number(t.amount || 0), 0);
+
+        leftCardHtml = `
+          <div class="anim-slide-left bg-white rounded-2xl p-5 card-shadow border border-slate-100 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="w-3 h-10 rounded-full shrink-0" style="background:${bank.color}"></span>
+                <div class="min-w-0">
+                  <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">Bank Account</span>
+                  <h3 class="text-lg font-bold text-slate-900 truncate mt-1">${escapeHtml(bank.name)}</h3>
+                </div>
+              </div>
+              <button type="button" data-quick-edit-bank="${bank.id}" class="text-xs font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 rounded-xl shrink-0">Edit</button>
+            </div>
+            <div>
+              <p class="text-xs text-slate-500">Current Balance</p>
+              <p class="text-3xl font-extrabold text-slate-900 mt-0.5">${formatINR(bank.balance)}</p>
+            </div>
+            <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+              <div class="bg-emerald-50 rounded-xl p-2.5">
+                <p class="text-[10px] font-medium text-emerald-700">${monthLabel} In</p>
+                <p class="text-sm font-bold text-emerald-800">+${formatINR(monthCr)}</p>
+              </div>
+              <div class="bg-rose-50 rounded-xl p-2.5">
+                <p class="text-[10px] font-medium text-rose-700">${monthLabel} Used</p>
+                <p class="text-sm font-bold text-rose-800">-${formatINR(monthSpend)}</p>
+              </div>
+            </div>
+          </div>`;
+
+        rightSummaryHtml = `
+          <div class="anim-fade-up bg-white rounded-2xl p-5 card-shadow border border-slate-100 flex flex-col justify-between gap-4">
+            <div>
+              <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">${escapeHtml(bank.name)} — Filtered Summary</h4>
+              <p class="text-xs text-slate-500 mt-0.5">Neeche is bank ke saare matching transactions dikh rahe hain.</p>
+            </div>
+            <div class="grid grid-cols-3 gap-2.5">
+              <div class="bg-slate-50 rounded-xl p-3">
+                <p class="text-[10px] font-medium text-slate-500">Total Credits</p>
+                <p class="text-base font-bold text-emerald-600 mt-0.5">${formatINR(sumCr)}</p>
+              </div>
+              <div class="bg-slate-50 rounded-xl p-3">
+                <p class="text-[10px] font-medium text-slate-500">Total Debits</p>
+                <p class="text-base font-bold text-rose-600 mt-0.5">${formatINR(sumDr)}</p>
+              </div>
+              <div class="bg-slate-50 rounded-xl p-3">
+                <p class="text-[10px] font-medium text-slate-500">Net Flow</p>
+                <p class="text-base font-bold ${net >= 0 ? 'text-emerald-700' : 'text-rose-700'} mt-0.5">${net >= 0 ? '+' : '-'}${formatINR(Math.abs(net))}</p>
+              </div>
+            </div>
+            <div class="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+              <span>Entries found: <strong class="text-slate-900">${filteredTxs.length}</strong></span>
+              <button type="button" data-acc-reset="all" class="text-indigo-600 hover:underline font-semibold">← Back to All Overview</button>
+            </div>
+          </div>`;
+      } else if (card) {
+        const shared = isAxisShared(card);
+        const effLimit = shared ? getAxisSharedLimit() : (Number(card.limit) || 0);
+        const out = Number(card.outstanding) || 0;
+        const emiOut = Number(card.emiOutstanding) || 0;
+        const totalUsed = shared ? getAxisSharedUsed() : (out + emiOut);
+        const avail = getCardAvailable(card);
+        const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
+        const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
+
+        leftCardHtml = `
+          <div class="anim-slide-left bg-white rounded-2xl p-5 card-shadow border border-slate-100 space-y-4">
+            <div class="flex items-start justify-between gap-3">
+              <div class="flex items-center gap-3 min-w-0">
+                <span class="w-3 h-10 rounded-full shrink-0" style="background:${card.color}"></span>
+                <div class="min-w-0">
+                  <span class="text-[10px] font-bold uppercase tracking-wider ${shared ? 'text-fuchsia-700 bg-fuchsia-50' : 'text-indigo-700 bg-indigo-50'} px-2 py-0.5 rounded-md">${shared ? 'Shared Axis Card' : 'Credit Card'}</span>
+                  <h3 class="text-lg font-bold text-slate-900 truncate mt-1">${escapeHtml(card.name)}</h3>
+                </div>
+              </div>
+              <button type="button" data-quick-edit-card="${card.id}" class="text-xs font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1.5 rounded-xl shrink-0">Edit</button>
+            </div>
+            <div>
+              <p class="text-xs text-slate-500">${shared ? 'Shared Available Limit' : 'Available Limit'} (Limit: ${formatINR(effLimit)})</p>
+              <p class="text-3xl font-extrabold text-emerald-700 mt-0.5">${formatINR(avail)}</p>
+            </div>
+            <div>
+              <div class="flex justify-between text-[11px] text-slate-500 mb-1">
+                <span>Total Used: <strong class="text-slate-800">${formatINR(totalUsed)}</strong></span>
+                <span class="font-semibold">${pct}%</span>
+              </div>
+              <div class="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                <div class="h-full ${barColor} rounded-full transition-all duration-500" style="width:${pct}%"></div>
+              </div>
+            </div>
+          </div>`;
+
+        rightSummaryHtml = `
+          <div class="anim-fade-up bg-white rounded-2xl p-5 card-shadow border border-slate-100 flex flex-col justify-between gap-4">
+            <div>
+              <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">${escapeHtml(card.name)} — Details &amp; EMI</h4>
+              <p class="text-xs text-slate-500 mt-0.5">Bill Due Date: <strong class="text-slate-800">${escapeHtml(card.dueDate || 'Not set')}</strong></p>
+            </div>
+            <div class="grid grid-cols-3 gap-2.5">
+              <div class="bg-rose-50 rounded-xl p-3">
+                <p class="text-[10px] font-medium text-rose-700">Outstanding</p>
+                <p class="text-base font-bold text-rose-800 mt-0.5">${formatINR(out)}</p>
+              </div>
+              <div class="bg-violet-50 rounded-xl p-3">
+                <p class="text-[10px] font-medium text-violet-700">EMI Balance</p>
+                <p class="text-base font-bold text-violet-800 mt-0.5">${formatINR(emiOut)}</p>
+              </div>
+              <div class="bg-slate-50 rounded-xl p-3">
+                <p class="text-[10px] font-medium text-slate-500">EMI / Mo</p>
+                <p class="text-base font-bold text-slate-900 mt-0.5">${formatINR(card.emiMonthly || 0)}</p>
+              </div>
+            </div>
+            ${emiOut > 0 ? `<p class="text-xs text-violet-800 bg-violet-50 border border-violet-100 rounded-xl px-3 py-2">Tenure Remaining: <strong>${card.emiRemMonths || 0} / ${card.emiTotalMonths || 0} months</strong></p>` : ''}
+            <div class="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+              <span>Card Spend: <strong class="text-rose-600">${formatINR(sumDr)}</strong> • Entries: <strong class="text-slate-900">${filteredTxs.length}</strong></span>
+              <button type="button" data-acc-reset="all" class="text-indigo-600 hover:underline font-semibold">← Back to All</button>
+            </div>
+          </div>`;
+      } else {
+        // Slice Loan spotlight
+        const sliceUsed = state.loans.filter(l => l.provider === 'Slice').reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
+        const sliceEmi = state.loans.filter(l => l.provider === 'Slice').reduce((s, l) => s + (Number(l.emi) || 0), 0);
+        const sliceAvail = Math.max(0, (Number(state.sliceLimit) || 28500) - sliceUsed);
+        const pct = state.sliceLimit > 0 ? Math.min(100, Math.round((sliceUsed / state.sliceLimit) * 100)) : 0;
+
+        leftCardHtml = `
+          <div class="anim-slide-left bg-gradient-to-br from-violet-600 to-indigo-700 text-white rounded-2xl p-5 shadow-md space-y-4">
+            <div>
+              <span class="text-[10px] font-bold uppercase tracking-wider text-violet-200">Slice Borrow App</span>
+              <h3 class="text-lg font-bold mt-0.5">Slice Loan</h3>
+            </div>
+            <div>
+              <p class="text-xs text-violet-100">Available Limit (Total: ${formatINR(state.sliceLimit)})</p>
+              <p class="text-3xl font-extrabold mt-0.5">${formatINR(sliceAvail)}</p>
+            </div>
+            <div>
+              <div class="flex justify-between text-[11px] text-violet-100 mb-1">
+                <span>Used: <strong>${formatINR(sliceUsed)}</strong></span>
+                <span>Monthly EMI: <strong>${formatINR(sliceEmi)}</strong></span>
+              </div>
+              <div class="w-full h-2 bg-white/20 rounded-full overflow-hidden">
+                <div class="h-full bg-white rounded-full transition-all duration-500" style="width:${pct}%"></div>
+              </div>
+            </div>
+          </div>`;
+
+        rightSummaryHtml = `
+          <div class="anim-fade-up bg-white rounded-2xl p-5 card-shadow border border-slate-100 flex flex-col justify-between gap-3">
+            <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Active Slice &amp; Loan Entries (${state.loans.length})</h4>
+            <div class="space-y-2 max-h-40 overflow-y-auto">
+              ${state.loans.length ? state.loans.map(l => `
+                <div class="flex items-center justify-between text-xs bg-slate-50 rounded-xl px-3 py-2">
+                  <span class="font-semibold text-slate-800">${escapeHtml(l.name)} <span class="text-slate-400">(${escapeHtml(l.provider)})</span></span>
+                  <span class="font-bold text-violet-700">${formatINR(l.outstanding)}</span>
+                </div>`).join('') : '<p class="text-xs text-slate-400">Abhi koi active borrow ya loan entry nahi hai.</p>'}
+            </div>
+            <div class="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+              <span>Entries found: <strong class="text-slate-900">${filteredTxs.length}</strong></span>
+              <button type="button" data-acc-reset="all" class="text-indigo-600 hover:underline font-semibold">← Back to All</button>
+            </div>
+          </div>`;
+      }
+
+      wrap.innerHTML = `<div class="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+        <div class="lg:col-span-5">${leftCardHtml}</div>
+        <div class="lg:col-span-7">${rightSummaryHtml}</div>
+      </div>`;
+    }
+
     function renderOverviewCards() {
       const container = document.getElementById('overviewCardsRow');
       if (!container) return;
@@ -857,7 +1121,7 @@
         const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
         const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
         return `
-          <div class="bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-1.5">
+          <button type="button" data-focus-acc="${c.id}" class="acc-card-btn text-left w-full bg-white rounded-2xl p-3.5 card-shadow border border-slate-100 space-y-1.5">
             <div class="flex items-center justify-between gap-1.5">
               <div class="flex items-center gap-1.5 min-w-0">
                 <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${c.color}"></span>
@@ -876,7 +1140,7 @@
               <span class="text-rose-600 font-medium">Out: ${formatINR(out)}</span>
               ${emiOut > 0 ? `<span class="text-violet-700 font-semibold">EMI: ${formatINR(emiOut)}</span>` : `<span class="text-slate-400">Due: ${escapeHtml(c.dueDate || '-')}</span>`}
             </div>
-          </div>`;
+          </button>`;
       }).join('');
     }
 
@@ -1208,6 +1472,54 @@
       document.getElementById('accountTabsRow').addEventListener('click', e => {
         const b = e.target.closest('[data-acc-tab]'); if (!b) return;
         state.accountFilter = b.dataset.accTab; renderOverview();
+      });
+      document.getElementById('clearAccountFilterBtn').addEventListener('click', () => {
+        state.accountFilter = 'all'; renderOverview();
+      });
+      document.getElementById('tab-overview').addEventListener('click', e => {
+        const focusBtn = e.target.closest('[data-focus-acc]');
+        if (focusBtn) {
+          state.accountFilter = focusBtn.dataset.focusAcc;
+          renderOverview();
+          document.getElementById('accountTabsRow').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          return;
+        }
+        const resetBtn = e.target.closest('[data-acc-reset]');
+        if (resetBtn) {
+          state.accountFilter = 'all'; renderOverview(); return;
+        }
+        const eb = e.target.closest('[data-quick-edit-bank]');
+        if (eb) {
+          const bank = state.banks.find(x => x.id === eb.dataset.quickEditBank); if (!bank) return;
+          const modal = document.getElementById('editAccountModal');
+          document.getElementById('eaId').value = bank.id;
+          document.getElementById('eaGroup').value = 'bank';
+          document.getElementById('editAccTitle').textContent = `Edit ${bank.name}`;
+          document.getElementById('eaBalance').value = bank.balance || 0;
+          document.getElementById('eaBankWrap').classList.remove('hidden');
+          document.getElementById('eaCardWrap').classList.add('hidden');
+          modal.classList.remove('hidden'); modal.classList.add('flex');
+          return;
+        }
+        const ec = e.target.closest('[data-quick-edit-card]');
+        if (ec) {
+          const card = state.cards.find(x => x.id === ec.dataset.quickEditCard); if (!card) return;
+          const modal = document.getElementById('editAccountModal');
+          document.getElementById('eaId').value = card.id;
+          document.getElementById('eaGroup').value = 'card';
+          document.getElementById('editAccTitle').textContent = `Edit ${card.name}`;
+          document.getElementById('eaLimit').value = card.limit || 0;
+          document.getElementById('eaOutstanding').value = card.outstanding || 0;
+          document.getElementById('eaDueDate').value = card.dueDate || '';
+          document.getElementById('eaEmiOut').value = card.emiOutstanding || 0;
+          document.getElementById('eaEmiMonthly').value = card.emiMonthly || 0;
+          document.getElementById('eaEmiTotalMonths').value = card.emiTotalMonths || 0;
+          document.getElementById('eaEmiRemMonths').value = card.emiRemMonths || 0;
+          updateAvailPreview();
+          document.getElementById('eaBankWrap').classList.add('hidden');
+          document.getElementById('eaCardWrap').classList.remove('hidden');
+          modal.classList.remove('hidden'); modal.classList.add('flex');
+        }
       });
       document.getElementById('monthFilter').addEventListener('change', e => { state.monthFilter = e.target.value; renderOverview(); });
       document.getElementById('typeFilter').addEventListener('change', e => { state.typeFilter = e.target.value; renderOverview(); });
