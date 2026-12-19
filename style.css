@@ -1,0 +1,124 @@
+/* MyMoney Tracker — Professional iOS Liquid Glass Theme (Chrome & Safari Safe) */
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+  background-color: #eef2ff;
+  background-image:
+    radial-gradient(at 0% 0%, rgba(165, 180, 252, 0.48) 0px, transparent 50%),
+    radial-gradient(at 100% 0%, rgba(196, 181, 253, 0.42) 0px, transparent 48%),
+    radial-gradient(at 85% 95%, rgba(153, 246, 228, 0.38) 0px, transparent 50%),
+    radial-gradient(at 10% 85%, rgba(186, 230, 253, 0.42) 0px, transparent 50%);
+  background-repeat: no-repeat;
+  min-height: 100vh;
+}
+
+.no-scrollbar::-webkit-scrollbar { display: none; }
+.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+.glass-nav {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border-color: rgba(226, 232, 240, 0.9) !important;
+  box-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+}
+
+/* Chrome-safe frosted cards */
+.card-shadow {
+  background: rgba(255, 255, 255, 0.88) !important;
+  border: 1px solid rgba(226, 232, 240, 0.85) !important;
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.18s ease, border-color 0.18s ease;
+}
+
+.card-shadow:hover {
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.09), inset 0 1px 0 rgba(255, 255, 255, 1);
+}
+
+.kpi-card {
+  cursor: pointer;
+  position: relative;
+}
+
+.kpi-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(129, 140, 248, 0.55) !important;
+}
+
+.kpi-card:active {
+  transform: scale(0.985);
+}
+
+.kpi-card-active {
+  border-color: #4f46e5 !important;
+  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.18), 0 12px 30px rgba(79, 70, 229, 0.12) !important;
+}
+
+#addModal > div, #editAccountModal > div, #loanModal > div, #calcModal > div {
+  background: rgba(255, 255, 255, 0.96) !important;
+  backdrop-filter: blur(24px) saturate(180%);
+  -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: 1px solid rgba(226, 232, 240, 0.95);
+}
+
+@keyframes slideInLeft {
+  0% { opacity: 0; transform: translateX(-24px) scale(0.98); }
+  100% { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+@keyframes fadeUp {
+  0% { opacity: 0; transform: translateY(12px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes redPulseGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.42); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}
+
+.anim-slide-left {
+  animation: slideInLeft 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-fade-up {
+  animation: fadeUp 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-fade-up-delay {
+  animation: fadeUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
+}
+
+.emi-due-today {
+  background: rgba(254, 242, 242, 0.98) !important;
+  border: 1px solid rgba(248, 113, 113, 0.9) !important;
+  animation: redPulseGlow 2s ease-in-out infinite;
+}
+
+.emi-due-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: #ef4444;
+  box-shadow: 0 0 8px rgba(239, 68, 68, 0.9);
+  display: inline-block;
+}
+
+.acc-card-btn {
+  cursor: pointer;
+}
+
+.acc-card-btn:hover {
+  transform: translateY(-2px);
+}
+
+.acc-card-btn:active {
+  transform: scale(0.98);
+}
+
+.acc-tab-pill {
+  transition: all 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.acc-tab-pill:active {
+  transform: scale(0.95);
+}
