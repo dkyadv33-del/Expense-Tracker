@@ -804,7 +804,7 @@
       })).join('');
       document.getElementById('selectedAccountBadge').textContent = state.accountFilter === 'all' ? 'Showing: All' : 'Showing: ' + getAccountInfo(state.accountFilter).name;
 
-      // Net badge & Credit Cards grid
+      // Net badge & Cards
       const net = sumCredit - sumDebit;
       const badge = document.getElementById('netFlowBadge');
       badge.textContent = `Net: ${net >= 0 ? '+' : '-'}${formatINR(Math.abs(net))}`;
@@ -1059,7 +1059,7 @@
       const icon = btn ? btn.querySelector('svg, i') : null;
       if (icon) icon.classList.add('animate-spin');
       try {
-        const res = await fetch(SHEET_API_URL, { cache: 'no-store' });
+        const res = await fetch(SHEET_API_URL + '?t=' + Date.now());
         const data = await res.json();
         if (data && Array.isArray(data.transactions)) {
           const seen = new Set();
