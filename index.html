@@ -779,7 +779,7 @@
       })).join('');
       document.getElementById('selectedAccountBadge').textContent = state.accountFilter === 'all' ? 'Showing: All' : 'Showing: ' + getAccountInfo(state.accountFilter).name;
 
-      // Net badge & Bar chart
+      // Net badge & Credit Cards grid
       const net = sumCredit - sumDebit;
       const badge = document.getElementById('netFlowBadge');
       badge.textContent = `Net: ${net >= 0 ? '+' : '-'}${formatINR(Math.abs(net))}`;
