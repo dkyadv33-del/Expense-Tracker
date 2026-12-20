@@ -370,6 +370,135 @@ function getTotalCardAvailable() {
   return nonAxisAvail + axisAvail;
 }
 
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function populatePayTargetDropdown() {
+  const sel = document.getElementById('mPayTarget');
+  if (!sel) return;
+  const current = sel.value;
+  const cardBills = state.cards.map(c =>
+    `<option value="card_bill:${c.id}">${escapeHtml(c.name)} — Bill Due (${formatINR(c.outstanding)})</option>`
+  ).join('');
+  const cardEmis = state.cards
+    .filter(c => (Number(c.emiOutstanding) || 0) > 0 || (Number(c.emiMonthly) || 0) > 0)
+    .map(c => `<option value="card_emi:${c.id}">${escapeHtml(c.name)} — EMI (${formatINR(c.emiOutstanding)} rem)</option>`)
+    .join('');
+  const loanOpts = state.loans.map(l =>
+    `<option value="loan:${l.id}">${escapeHtml(l.provider)} • ${escapeHtml(l.name)} (${formatINR(l.outstanding)} rem)</option>`
+  ).join('');
+  sel.innerHTML = [
+    '<option value="">None (Normal Expense / Income)</option>',
+    cardBills ? `<optgroup label="Credit Card Bills">${cardBills}</optgroup>` : '',
+    cardEmis ? `<optgroup label="Credit Card EMIs">${cardEmis}</optgroup>` : '',
+    loanOpts ? `<optgroup label="Slice & Loans / EMIs">${loanOpts}</optgroup>` : ''
+  ].join('');
+  if (current) sel.value = current;
+}
+
+// Updates Bank balance, Card outstanding (auto-recalcs available limit), or Loan/Slice balance
+// direction = 1 (apply transaction), direction = -1 (reverse on delete)
+function applyTxToBalances(tx, direction = 1) {
+  if (!tx) return false;
+  const amt = Number(tx.amount) || 0;
+  if (amt <= 0) return false;
+  const isCredit = tx.type === 'credit';
+  let changed = false;
+
+  // 1) Linked target (Bank debit -> Card Bill / Card EMI / Loan paid)
+  if (tx.payTarget && String(tx.payTarget).includes(':')) {
+    const [kind, id] = String(tx.payTarget).split(':');
+    const srcBank = state.banks.find(b => b.id === tx.accountId);
+    if (srcBank) {
+      srcBank.balance = round2(srcBank.balance - amt * direction);
+      changed = true;
+    }
+    if (kind === 'card_bill') {
+      const card = state.cards.find(c => c.id === id);
+      if (card) {
+        card.outstanding = Math.max(0, round2(card.outstanding - amt * direction));
+        changed = true;
+      }
+    } else if (kind === 'card_emi') {
+      const card = state.cards.find(c => c.id === id);
+      if (card) {
+        card.emiOutstanding = Math.max(0, round2((Number(card.emiOutstanding) || 0) - amt * direction));
+        if ((Number(card.emiTotalMonths) || 0) > 0 || (Number(card.emiRemMonths) || 0) > 0) {
+          card.emiRemMonths = Math.max(0, (Number(card.emiRemMonths) || 0) - direction);
+        }
+        changed = true;
+      }
+    } else if (kind === 'loan') {
+      const loan = state.loans.find(l => l.id === id);
+      if (loan) {
+        loan.outstanding = Math.max(0, round2((Number(loan.outstanding) || 0) - amt * direction));
+        if ((Number(loan.totalMonths) || 0) > 0 || (Number(loan.remMonths) || 0) > 0) {
+          loan.remMonths = Math.max(0, (Number(loan.remMonths) || 0) - direction);
+        }
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  // 2) Normal Bank Debit / Credit
+  const bank = state.banks.find(b => b.id === tx.accountId);
+  if (bank) {
+    bank.balance = round2(bank.balance + (isCredit ? amt : -amt) * direction);
+    return true;
+  }
+
+  // 3) Normal Credit Card Spend (Debit) / Bill Payment or Refund (Credit)
+  const card = state.cards.find(c => c.id === tx.accountId);
+  if (card) {
+    card.outstanding = Math.max(0, round2(card.outstanding + (isCredit ? -amt : amt) * direction));
+    return true;
+  }
+
+  // 4) Direct Slice / Loan account entry
+  if (tx.accountId === 'slice_loan' || tx.accountId === 'personal_loan') {
+    const isSlice = tx.accountId === 'slice_loan';
+    const matching = state.loans.filter(l => isSlice ? String(l.provider).toLowerCase().includes('slice') : !String(l.provider).toLowerCase().includes('slice'));
+    if (matching.length === 1) {
+      matching[0].outstanding = Math.max(0, round2((Number(matching[0].outstanding) || 0) + (isCredit ? -amt : amt) * direction));
+      if (isCredit && (Number(matching[0].remMonths) || 0) > 0) {
+        matching[0].remMonths = Math.max(0, (Number(matching[0].remMonths) || 0) - direction);
+      }
+      return true;
+    }
+  }
+  return changed;
+}
+
+function getPayTargetLabel(payTarget) {
+  if (!payTarget || !String(payTarget).includes(':')) return '';
+  const [kind, id] = String(payTarget).split(':');
+  if (kind === 'card_bill' || kind === 'card_emi') {
+    const c = state.cards.find(x => x.id === id);
+    return c ? `${c.name} ${kind === 'card_emi' ? 'EMI' : 'Bill'}` : '';
+  }
+  if (kind === 'loan') {
+    const l = state.loans.find(x => x.id === id);
+    return l ? `${l.provider} ${l.name}` : '';
+  }
+  return '';
+}
+
+function togglePayTargetVisibility() {
+  const wrap = document.getElementById('mPayTargetWrap');
+  const typeEl = document.getElementById('mType');
+  const accEl = document.getElementById('mAccount');
+  if (!wrap || !typeEl || !accEl) return;
+  const isBankDebit = typeEl.value === 'debit' && state.banks.some(b => b.id === accEl.value);
+  wrap.classList.toggle('hidden', !isBankDebit);
+  if (!isBankDebit) {
+    const sel = document.getElementById('mPayTarget');
+    if (sel) sel.value = '';
+  }
+}
+
 function getCurrentMonthKey() {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -388,6 +517,7 @@ function populateDropdowns() {
   if (calcCard) {
     calcCard.innerHTML = state.cards.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
   }
+  populatePayTargetDropdown();
 }
 
 function normalizeMonthKey(dateStr) {
@@ -535,11 +665,15 @@ function renderUpcomingEmiDetail(emis) {
       </div>`
     : '';
 
-  const editBtn = e.source === 'card'
-    ? `<button type="button" data-quick-edit-card="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Card EMI</button>`
+  const payTargetVal = e.source === 'card' ? `card_emi:${e.id}` : (e.source === 'loan' ? `loan:${e.id}` : '');
+  const payBtn = payTargetVal
+    ? `<button type="button" data-pay-emi-target="${escapeHtml(payTargetVal)}" data-pay-emi-amt="${round2(e.totalHit || e.amount)}" data-pay-emi-name="${escapeHtml(e.name)}" class="text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg">Pay EMI</button>`
+    : '';
+  const editBtn = payBtn + (e.source === 'card'
+    ? ` <button type="button" data-quick-edit-card="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Card EMI</button>`
     : (e.source === 'loan'
-      ? `<button type="button" data-emi-edit-loan="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Loan</button>`
-      : `<button type="button" data-emi-goto-loans="1" class="text-[11px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 px-2.5 py-1 rounded-lg">Manage Slice</button>`);
+      ? ` <button type="button" data-emi-edit-loan="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Loan</button>`
+      : ` <button type="button" data-emi-goto-loans="1" class="text-[11px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 px-2.5 py-1 rounded-lg">Manage Slice</button>`));
 
   return `
     <div class="anim-fade-up rounded-xl bg-slate-50 border ${isToday ? 'border-rose-300' : 'border-indigo-200/80'} p-3.5 sm:p-4 space-y-3">
@@ -1558,6 +1692,20 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       return;
     }
+    const payEmiBtn = e.target.closest('[data-pay-emi-target]');
+    if (payEmiBtn) {
+      populatePayTargetDropdown();
+      document.getElementById('mType').value = 'debit';
+      document.getElementById('mAmount').value = payEmiBtn.dataset.payEmiAmt || '';
+      document.getElementById('mMerchant').value = `EMI Paid — ${payEmiBtn.dataset.payEmiName || ''}`.trim();
+      document.getElementById('mCategory').value = 'EMI & Loan';
+      document.getElementById('mDate').value = new Date().toISOString().slice(0, 10);
+      if (state.banks.length) document.getElementById('mAccount').value = state.banks[0].id;
+      document.getElementById('mPayTarget').value = payEmiBtn.dataset.payEmiTarget;
+      togglePayTargetVisibility();
+      addModal.classList.remove('hidden'); addModal.classList.add('flex');
+      return;
+    }
     if (e.target.closest('[data-emi-goto-loans]')) {
       switchTab('loans');
     }
@@ -1627,9 +1775,12 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('txList').addEventListener('click', e => {
     const b = e.target.closest('[data-del-tx]'); if (!b) return;
     const target = state.transactions.find(t => t.id === b.dataset.delTx);
+    const balChanged = target ? applyTxToBalances(target, -1) : false;
     state.transactions = state.transactions.filter(t => t.id !== b.dataset.delTx);
-    saveState(); renderOverview(); deleteTxFromSheet(target);
-    showToast('Deleted & synced to Sheet!');
+    saveState(); renderOverview(); renderAccounts(); renderLoans();
+    deleteTxFromSheet(target);
+    if (balChanged) pushStateToSheet();
+    showToast(balChanged ? 'Deleted & balance/limit restored!' : 'Deleted & synced to Sheet!');
   });
 
   function openEditBankModal(id) {
@@ -1776,10 +1927,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Add Transaction Modal
   const addModal = document.getElementById('addModal');
-  document.getElementById('openAddModalBtn').addEventListener('click', () => { addModal.classList.remove('hidden'); addModal.classList.add('flex'); });
+  document.getElementById('openAddModalBtn').addEventListener('click', () => {
+    populatePayTargetDropdown();
+    const pt = document.getElementById('mPayTarget');
+    if (pt) pt.value = '';
+    togglePayTargetVisibility();
+    addModal.classList.remove('hidden'); addModal.classList.add('flex');
+  });
+  document.getElementById('mType').addEventListener('change', togglePayTargetVisibility);
+  document.getElementById('mAccount').addEventListener('change', togglePayTargetVisibility);
   document.getElementById('closeAddModalBtn').addEventListener('click', () => { addModal.classList.add('hidden'); addModal.classList.remove('flex'); });
   document.getElementById('modalForm').addEventListener('submit', e => {
     e.preventDefault();
+    const payTarget = (document.getElementById('mPayTarget') && document.getElementById('mPayTarget').value) || '';
     const newTx = {
       id: 'tx_' + Date.now(),
       type: document.getElementById('mType').value,
@@ -1788,13 +1948,38 @@ document.addEventListener('DOMContentLoaded', () => {
       date: document.getElementById('mDate').value,
       merchant: document.getElementById('mMerchant').value.trim(),
       category: document.getElementById('mCategory').value,
+      payTarget: payTarget || undefined,
       source: 'Manual'
     };
+    const balChanged = applyTxToBalances(newTx, 1);
     state.transactions.unshift(newTx);
-    saveState(); renderOverview(); renderAccounts();
+    let linkedCreditTx = null;
+    if (payTarget && payTarget.includes(':')) {
+      const [kind, tid] = payTarget.split(':');
+      const srcName = getAccountInfo(newTx.accountId).name;
+      if (kind === 'card_bill' || kind === 'card_emi') {
+        linkedCreditTx = {
+          id: 'tx_' + (Date.now() + 1),
+          type: 'credit',
+          amount: newTx.amount,
+          accountId: tid,
+          date: newTx.date,
+          merchant: `${kind === 'card_emi' ? 'EMI Paid' : 'Bill Paid'} from ${srcName}`,
+          category: 'EMI & Loan',
+          source: 'Auto'
+        };
+        state.transactions.unshift(linkedCreditTx);
+      }
+    }
+    saveState(); renderOverview(); renderAccounts(); renderLoans(); populatePayTargetDropdown();
+    document.getElementById('modalForm').reset();
+    document.getElementById('mDate').value = new Date().toISOString().slice(0, 10);
     addModal.classList.add('hidden'); addModal.classList.remove('flex');
     pushTxToSheet(newTx);
-    showToast('Entry added & synced to Sheet!');
+    if (linkedCreditTx) pushTxToSheet(linkedCreditTx);
+    if (balChanged) pushStateToSheet();
+    const tgtLbl = getPayTargetLabel(payTarget);
+    showToast(tgtLbl ? `Paid! ${getAccountInfo(newTx.accountId).name} debited & ${tgtLbl} updated.` : (balChanged ? 'Entry saved & balance/limit updated!' : 'Entry added & synced to Sheet!'));
   });
 
   // Parser
@@ -1822,11 +2007,13 @@ document.addEventListener('DOMContentLoaded', () => {
       category: document.getElementById('pCategory').value,
       source: 'SMS'
     };
+    const balChanged = applyTxToBalances(newTx, 1);
     state.transactions.unshift(newTx);
-    saveState(); renderOverview(); renderAccounts();
+    saveState(); renderOverview(); renderAccounts(); renderLoans(); populatePayTargetDropdown();
     document.getElementById('smsInput').value = '';
     pushTxToSheet(newTx);
-    showToast('Entry saved & synced to Sheet!');
+    if (balChanged) pushStateToSheet();
+    showToast(balChanged ? 'Saved & balance/limit updated!' : 'Entry saved & synced to Sheet!');
   });
 
   // Export / Import
