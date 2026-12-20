@@ -1328,7 +1328,7 @@ function renderLoans() {
 
 /* ---------------- Sync & API ---------------- */
 
-async function pushStateToSheet() {
+async function pushStateToSheet(opts = {}) {
   try {
     showToast('Saving to Google Sheet...');
     await fetch(SHEET_API_URL, {
@@ -1338,10 +1338,12 @@ async function pushStateToSheet() {
       body: JSON.stringify({
         key: getApiKey(),
         action: 'saveState',
+        onlyBanks: !!opts.onlyBanks,
+        onlyLoans: !!opts.onlyLoans,
         sliceLimit: state.sliceLimit,
         banks: state.banks,
-        cards: state.cards,
-        loans: state.loans
+        cards: opts.onlyBanks ? undefined : state.cards,
+        loans: opts.onlyBanks ? undefined : state.loans
       })
     });
     showToast('Saved to Sheet (Credit Card Usage & Banks & Loans)!');
@@ -1365,7 +1367,8 @@ async function pushTxToSheet(tx) {
         accountName: getAccountInfo(tx.accountId).name,
         merchant: tx.merchant,
         category: tx.category,
-        source: tx.source || 'Manual'
+        source: tx.source || 'Manual',
+        rawText: tx.rawText || 'Added from Dashboard'
       })
     });
   } catch (e) {}
@@ -1385,6 +1388,23 @@ async function deleteTxFromSheet(tx) {
         type: tx.type === 'credit' ? 'Credit' : 'Debit',
         amount: tx.amount,
         accountName: getAccountInfo(tx.accountId).name
+      })
+    });
+  } catch (e) {}
+}
+
+
+async function deleteLoanFromSheet(loanId) {
+  if (!loanId) return;
+  try {
+    await fetch(SHEET_API_URL, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        key: getApiKey(),
+        action: 'deleteLoan',
+        loanId: loanId
       })
     });
   } catch (e) {}
@@ -1831,9 +1851,29 @@ document.addEventListener('DOMContentLoaded', () => {
     e.preventDefault();
     const id = document.getElementById('eaId').value;
     const grp = document.getElementById('eaGroup').value;
+    let bankAdjTx = null;
     if (grp === 'bank') {
       const b = state.banks.find(x => x.id === id);
-      if (b) b.balance = parseFloat(document.getElementById('eaBalance').value) || 0;
+      if (b) {
+        const oldBal = round2(b.balance);
+        const newBal = round2(parseFloat(document.getElementById('eaBalance').value) || 0);
+        const diff = round2(newBal - oldBal);
+        b.balance = newBal;
+        if (Math.abs(diff) >= 0.01) {
+          bankAdjTx = {
+            id: 'tx_' + Date.now(),
+            type: diff > 0 ? 'credit' : 'debit',
+            amount: Math.abs(diff),
+            accountId: b.id,
+            date: new Date().toISOString().slice(0, 10),
+            merchant: 'Manual Bank Balance Update',
+            category: 'Manual Adjustment',
+            source: 'Manual Update',
+            rawText: `Manual Bank Balance Update (${formatINR(oldBal)} -> ${formatINR(newBal)})`
+          };
+          state.transactions.unshift(bankAdjTx);
+        }
+      }
     } else {
       const c = state.cards.find(x => x.id === id);
       if (c) {
@@ -1849,9 +1889,11 @@ document.addEventListener('DOMContentLoaded', () => {
         c.emiRemMonths = parseInt(document.getElementById('eaEmiRemMonths').value, 10) || 0;
       }
     }
-    saveState(); renderAccounts(); renderOverview();
+    saveState(); renderAccounts(); renderOverview(); renderLoans();
     const m = document.getElementById('editAccountModal'); m.classList.add('hidden'); m.classList.remove('flex');
-    pushStateToSheet();
+    if (bankAdjTx) pushTxToSheet(bankAdjTx);
+    pushStateToSheet(grp === 'bank' ? { onlyBanks: true } : {});
+    if (bankAdjTx) showToast('Bank balance updated & remark entry added!');
   });
 
   // Loans / Slice Borrow
@@ -1920,8 +1962,11 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('loanModalTitle').textContent = `Edit ${l.name}`;
       loanModal.classList.remove('hidden'); loanModal.classList.add('flex');
     } else if (dl) {
-      state.loans = state.loans.filter(x => x.id !== dl.dataset.delLoan);
-      saveState(); renderLoans(); renderOverview(); pushStateToSheet();
+      const removedId = dl.dataset.delLoan;
+      state.loans = state.loans.filter(x => x.id !== removedId);
+      saveState(); renderLoans(); renderOverview();
+      deleteLoanFromSheet(removedId);
+      showToast('Loan deleted from Sheet.');
     }
   });
 
