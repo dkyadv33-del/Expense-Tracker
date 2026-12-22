@@ -148,9 +148,19 @@
           <p id="kpiTodayDebitMeta" class="text-[10px] text-slate-500">0 entry</p>
         </button>
         <div class="bg-white rounded-2xl p-3.5 card-shadow col-span-2 sm:col-span-1">
-          <p class="text-[11px] font-semibold text-slate-600">Bill + Loan/EMI Paid (Month)</p>
-          <p id="kpiLoanEmiPaid" class="text-lg sm:text-xl font-extrabold text-violet-700 mt-0.5">₹0</p>
-          <p id="kpiLoanEmiPaidMeta" class="text-[10px] text-slate-500">0 payment</p>
+          <p class="text-[11px] font-semibold text-slate-600">Bill + Loan/EMI (This Month)</p>
+          <div class="grid grid-cols-2 gap-2 mt-1">
+            <button type="button" data-emi-filter="paid" class="text-left rounded-xl bg-emerald-50 px-2.5 py-2 active:scale-[0.98] transition-transform">
+              <p class="text-[10px] font-bold text-emerald-700">EMI Paid ✓</p>
+              <p id="kpiLoanEmiPaid" class="text-base sm:text-lg font-extrabold text-emerald-700">₹0</p>
+              <p id="kpiLoanEmiPaidMeta" class="text-[10px] text-slate-500">0 payment • Tap details</p>
+            </button>
+            <button type="button" data-emi-filter="left" class="text-left rounded-xl bg-rose-50 px-2.5 py-2 active:scale-[0.98] transition-transform">
+              <p class="text-[10px] font-bold text-rose-700">EMI Left (Unpaid)</p>
+              <p id="kpiLoanEmiLeft" class="text-base sm:text-lg font-extrabold text-rose-600">₹0</p>
+              <p id="kpiLoanEmiLeftMeta" class="text-[10px] text-slate-500">0 baki • Tap details</p>
+            </button>
+          </div>
         </div>
       </div>
 

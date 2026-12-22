@@ -681,6 +681,22 @@ function txDateKey(dateStr) {
   const dt = new Date(s);
   return Number.isNaN(dt.getTime()) ? '' : localDateStr(dt);
 }
+
+function isEmiPaidTx(t){return normTxType(t.type)==='debit'&&(isInternalPayDebit(t)||/emi paid|loan.*paid|bill paid/i.test(t.merchant||''));}
+function getEmiLeftThisMonth(){
+  const now=new Date(), mk=getCurrentMonthKey();
+  const paidNames=state.transactions.filter(t=>isEmiPaidTx(t)&&normalizeMonthKey(t.date)===mk).map(t=>String(t.merchant||'').toLowerCase());
+  const left=getUpcomingEmis().filter(e=>{
+    if(e.overdue) return true;
+    if(!e.dueInfo) return false;
+    const cand=new Date(now.getFullYear(),now.getMonth(),now.getDate()+e.dueInfo.diffDays);
+    if(cand.getMonth()!==now.getMonth()||cand.getFullYear()!==now.getFullYear()) return false;
+    const first=String(e.name||'').toLowerCase().split(' ')[0];
+    return !paidNames.some(n=>first&&n.includes(first));
+  }).map(e=>({name:e.name,provider:e.provider,amount:e.totalHit||e.amount,dueLabel:e.overdue?`${e.overdue.days} din OVERDUE`:(e.dueInfo?`Due ${e.dueInfo.label}`:'Due date nahi'),overdue:!!e.overdue}));
+  try{const cl=computeCarLoan(state.carLoan);if(!cl.closed&&cl.nextDate&&cl.nextDate.getMonth()===now.getMonth()&&cl.nextDate.getFullYear()===now.getFullYear()&&cl.currentDue>0&&!paidNames.some(n=>n.includes('car')))left.push({name:'Car Loan EMI',provider:'Car Loan',amount:cl.currentDue,dueLabel:cl.overdueDays>0?`${cl.overdueDays} din OVERDUE`:`Due ${fmtD(cl.nextDate)}`,overdue:cl.overdueDays>0});}catch(e){}
+  return left;
+}
 function openHistoryFiltered(period, type) {
   state.histPeriod = period;
   state.histType = type || 'all';
@@ -1118,9 +1134,13 @@ function renderOverview() {
   document.getElementById('kpiTodayCreditMeta').textContent = `${tCr.length} entry • Aaj • Tap: sirf aaj`;
   document.getElementById('kpiTodayDebit').textContent = formatINR(tDb.reduce((s, t) => s + Number(t.amount || 0), 0));
   document.getElementById('kpiTodayDebitMeta').textContent = `${tDb.length} entry • Aaj • Tap: sirf aaj`;
-  const loanEmiPaid = allPeriodTxs.filter(t => normTxType(t.type) === 'debit' && (isInternalPayDebit(t) || /emi paid|loan.*paid|bill paid/i.test(t.merchant || '')));
+  const loanEmiPaid = allPeriodTxs.filter(isEmiPaidTx);
   document.getElementById('kpiLoanEmiPaid').textContent = formatINR(loanEmiPaid.reduce((s, t) => s + Number(t.amount || 0), 0));
-  document.getElementById('kpiLoanEmiPaidMeta').textContent = `${loanEmiPaid.length} payment • ${periodLabel}`;
+  document.getElementById('kpiLoanEmiPaidMeta').textContent = `${loanEmiPaid.length} payment • ${periodLabel} • Tap details`;
+  const emiLeft = getEmiLeftThisMonth();
+  const leftEl=document.getElementById('kpiLoanEmiLeft'), leftMeta=document.getElementById('kpiLoanEmiLeftMeta');
+  if(leftEl) leftEl.textContent = formatINR(emiLeft.reduce((s,e)=>s+Number(e.amount||0),0));
+  if(leftMeta) leftMeta.textContent = emiLeft.length ? `${emiLeft.length} EMI baki • Tap details` : 'Sab paid ✓';
 
   // Highlight active KPI card & render breakdown drawer
   document.querySelectorAll('.kpi-card').forEach(btn => {
@@ -1876,10 +1896,9 @@ function getHistoryList() {
   const q = state.histSearch.toLowerCase();
   const hp = state.histPeriod;
   const inPeriod = t => !hp || (hp.kind === 'today' ? txDateKey(t.date) === hp.date : (hp.month === 'all' || normalizeMonthKey(t.date) === hp.month));
+  if(hp && hp.kind==='emiPaid') return all.filter(t=>inPeriod(t)&&isEmiPaidTx(t)&&(!q||`${t.merchant} ${t.category} ${getAccountInfo(t.accountId).name}`.toLowerCase().includes(q)));
   return all.filter(t => inPeriod(t) && (state.histType === 'all' || normTxType(t.type) === state.histType) &&
-    /* Auto-linked credit hamesha bahar — bank debit side pehle se dikhta hai */
     !isAutoLinkedCredit(t) &&
-    /* KPI se aaye ho to internal bill/EMI debit bhi bahar, taaki total KPI se match kare */
     !(hp && isInternalPayDebit(t)) &&
     (!q || `${t.merchant} ${t.category} ${getAccountInfo(t.accountId).name}`.toLowerCase().includes(q)));
 }
@@ -1891,11 +1910,19 @@ function renderHistory() {
   document.getElementById('histTotalCredit').textContent = formatINR(cr.reduce((s, t) => s + parseAmount(t.amount), 0));
   document.getElementById('histTotalDebit').textContent = formatINR(db.reduce((s, t) => s + parseAmount(t.amount), 0));
   const hp = state.histPeriod;
+  if(hp && hp.kind==='emiLeft'){
+    const left=getEmiLeftThisMonth();
+    const chip2=document.getElementById('histFilterChip');
+    if(chip2){chip2.classList.remove('hidden');chip2.querySelector('[data-chip-label]').textContent=`${hp.label} • EMI Left (Unpaid) • ${formatINR(left.reduce((s,e)=>s+Number(e.amount||0),0))}`;}
+    document.getElementById('histCount').textContent=`${left.length} EMI unpaid • ${hp.label}`;
+    el.innerHTML=left.length?left.map(e=>`<div class="py-3 flex items-center justify-between gap-3 px-1"><div class="min-w-0"><p class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(e.name)}</p><p class="text-[10px] ${e.overdue?'text-rose-600 font-bold':'text-slate-500'}">${escapeHtml(e.provider||'')} • ${escapeHtml(e.dueLabel)}</p></div><span class="font-bold text-sm text-rose-600 shrink-0">${formatINR(e.amount)}</span></div>`).join(''):'<p class="py-8 text-center text-sm text-emerald-600 font-semibold">Is month ki sab EMI paid hai ✓</p>';
+    return;
+  }
   const list = getHistoryList();
   const chip = document.getElementById('histFilterChip');
   if (chip) {
     chip.classList.toggle('hidden', !hp);
-    if (hp) chip.querySelector('[data-chip-label]').textContent = `${hp.label} • ${state.histType === 'all' ? 'Credit + Debit' : state.histType === 'credit' ? 'Sirf Credit' : 'Sirf Debit'} • ${formatINR(list.reduce((sum, t) => sum + parseAmount(t.amount), 0))}`;
+    if (hp) chip.querySelector('[data-chip-label]').textContent = hp.kind==='emiPaid' ? `${hp.label} • EMI Paid • ${formatINR(list.reduce((sum, t) => sum + parseAmount(t.amount), 0))}` : `${hp.label} • ${state.histType === 'all' ? 'Credit + Debit' : state.histType === 'credit' ? 'Sirf Credit' : 'Sirf Debit'} • ${formatINR(list.reduce((sum, t) => sum + parseAmount(t.amount), 0))}`;
   }
   document.getElementById('histCount').textContent = hp ? `${list.length} transactions • ${hp.label}` : `${list.length} transactions (saari ek saath)`;
   el.innerHTML = list.length ? list.map(txRowHtml).join('') : '<p class="py-8 text-center text-sm text-slate-500">Is filter me koi transaction nahi hai.</p>';
@@ -2276,6 +2303,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
   document.querySelectorAll('[data-today-filter]').forEach(btn => btn.addEventListener('click', () => {
     openHistoryFiltered({ kind: 'today', date: localDateStr(), label: 'Aaj' }, btn.dataset.todayFilter);
+  }));
+  document.querySelectorAll('[data-emi-filter]').forEach(btn => btn.addEventListener('click', () => {
+    const mk = state.monthFilter === 'current' ? getCurrentMonthKey() : state.monthFilter;
+    if(btn.dataset.emiFilter==='paid') openHistoryFiltered({kind:'emiPaid',month:mk,label:mk==='all'?'All Months':getMonthDisplayLabel(mk)},'debit');
+    else openHistoryFiltered({kind:'emiLeft',month:getCurrentMonthKey(),label:getMonthDisplayLabel(getCurrentMonthKey())},'all');
   }));
   const clearHist = document.getElementById('clearHistFilter');
   if (clearHist) clearHist.addEventListener('click', () => {
