@@ -93,7 +93,7 @@ const ACCOUNT_NAME_TO_ID = {
   'Personal Loan': 'personal_loan'
 };
 
-const VALID_TABS = ['overview', 'accounts', 'loans', 'parser', 'history', 'carloan'];
+const VALID_TABS = ['overview', 'accounts', 'loans', 'parser', 'history', 'carloan', 'closed'];
 const AXIS_SHARED_IDS = ['axis_flipkart', 'axis_neo', 'axis_amaze'];
 
 let state = {
@@ -1576,9 +1576,60 @@ function renderLoanCard(l) {
     </div>`;
 }
 
+
+/* ---- Closed Loans: complete loan/EMI auto yahan shift, data delete nahi ---- */
+function isClosedLoan(l) {
+  if (!l) return false;
+  if (l.closedAt || String(l.status || '').toLowerCase() === 'closed') return true;
+  const out = Number(l.outstanding) || 0;
+  const rem = Number(l.remMonths) || 0;
+  const tot = Number(l.totalMonths) || 0;
+  return out <= 0 && rem <= 0 && tot > 0;
+}
+function isClosedCardEmi(c) {
+  return c && (Number(c.emiOutstanding) || 0) <= 0 && (Number(c.emiRemMonths) || 0) <= 0 && (Number(c.emiTotalMonths) || 0) > 0;
+}
+function loanTotalPaid(l) {
+  if (Number(l.totalPaid) > 0) return Number(l.totalPaid);
+  const tx = state.transactions.filter(t => String(t.payTarget || '') === `loan:${l.id}` || (t.type === 'debit' && String(t.merchant || '').toLowerCase().includes(String(l.name || '').toLowerCase().split(' ')[0]) && /emi|loan/i.test(`${t.merchant} ${t.category}`)));
+  const sum = tx.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+  if (sum > 0) return sum;
+  return (Number(l.emi) || 0) * (Number(l.totalMonths) || 0);
+}
+function loanClosedDate(l) {
+  if (l.closedAt) return l.closedAt;
+  const tx = state.transactions.filter(t => String(t.payTarget || '') === `loan:${l.id}`).sort((x, y) => String(y.date).localeCompare(String(x.date)));
+  return tx.length ? tx[0].date : '';
+}
+function getClosedItems() {
+  const items = [];
+  state.loans.filter(isClosedLoan).forEach(l => items.push({ name: l.name, provider: l.provider || 'Loan', totalPaid: loanTotalPaid(l), closedDate: loanClosedDate(l), months: Number(l.totalMonths) || 0, emi: Number(l.emi) || 0 }));
+  state.cards.filter(isClosedCardEmi).forEach(c => items.push({ name: `${c.name} EMI`, provider: 'Card EMI', totalPaid: (Number(c.emiMonthly) || 0) * (Number(c.emiTotalMonths) || 0), closedDate: c.emiClosedAt || '', months: Number(c.emiTotalMonths) || 0, emi: Number(c.emiMonthly) || 0 }));
+  try { const cl = computeCarLoan(state.carLoan); if (cl && cl.closed) items.push({ name: 'Car Loan', provider: 'Car Loan', totalPaid: cl.totalPaid || 0, closedDate: cl.closedDate || '', months: cl.totalEmi || 60, emi: cl.emiAmount || 12527 }); } catch (e) {}
+  return items;
+}
+function renderClosedLoans() {
+  const grid = document.getElementById('closedLoansGrid'); if (!grid) return;
+  const items = getClosedItems();
+  const sumEl = document.getElementById('closedSummary');
+  if (sumEl) sumEl.textContent = items.length ? `${items.length} loan/EMI closed • Kul paid ${formatINR(items.reduce((s, i) => s + i.totalPaid, 0))}` : '';
+  grid.innerHTML = items.length ? items.map(i => `
+    <div class="bg-white rounded-2xl p-4 card-shadow space-y-2">
+      <span class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-700">${escapeHtml(i.provider)} • CLOSED ✓</span>
+      <h3 class="text-sm font-bold text-slate-900">${escapeHtml(i.name)}</h3>
+      <div class="grid grid-cols-2 gap-2">
+        <div class="bg-emerald-50 rounded-xl p-2"><p class="text-[10px] text-slate-500">Total Paid</p><p class="text-base font-bold text-emerald-700">${formatINR(i.totalPaid)}</p></div>
+        <div class="bg-slate-50 rounded-xl p-2"><p class="text-[10px] text-slate-500">EMI / Months</p><p class="text-sm font-bold text-slate-900">${formatINR(i.emi)} × ${i.months}</p></div>
+      </div>
+      <p class="text-[11px] text-slate-500">Complete: <strong>${i.closedDate ? escapeHtml(String(i.closedDate)) : 'Date record nahi'}</strong> • Balance ₹0</p>
+    </div>`).join('')
+    : '<div class="col-span-full bg-white/80 rounded-2xl p-6 text-center text-sm text-slate-500 border border-dashed border-slate-300">Abhi koi loan/EMI closed nahi hai. Jaise hi koi poora paid hoga (balance ₹0, months khatm), wo apne aap yahan aa jayega.</div>';
+  window.lucide?.createIcons();
+}
+
 function renderLoans() {
-  const sliceLoans = state.loans.filter(l => l.provider === 'Slice');
-  const otherLoans = state.loans.filter(l => l.provider !== 'Slice');
+  const sliceLoans = state.loans.filter(l => l.provider === 'Slice' && !isClosedLoan(l));
+  const otherLoans = state.loans.filter(l => l.provider !== 'Slice' && !isClosedLoan(l));
 
   const sliceUsed = sliceLoans.reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
   const sliceEmi = sliceLoans.reduce((s, l) => s + (Number(l.emi) || 0), 0);
@@ -2165,6 +2216,7 @@ function switchTab(tabId) {
   if (safeTab === 'loans') renderLoans();
   if (safeTab === 'history') renderHistory();
   if (safeTab === 'carloan') renderCarLoan();
+  if (safeTab === 'closed') renderClosedLoans();
   window.lucide?.createIcons();
 }
 
