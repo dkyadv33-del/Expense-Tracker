@@ -293,8 +293,8 @@ function getOverdueInfo(dueDateStr, matchNames) {
     (!matchNames || matchNames.some(n => `${t.merchant}`.toLowerCase().includes(String(n).toLowerCase().split(' ')[0]))));
   if (paidThisMonth) return null;
   const days = Math.round((today - due) / 86400000);
-  const penalty = days * 25, bounce = 1500, ecs = 590;
-  return { days, penalty, bounce, ecs, total: penalty + bounce + ecs };
+  const bounce = 1500, ecs = 590;
+  return { days, bounce, ecs, total: bounce + ecs };
 }
 function getUpcomingEmis() {
   const items = [];
@@ -801,7 +801,7 @@ function renderUpcomingEmisCard() {
                   <span class="truncate">${escapeHtml(e.name)}</span>
                 </p>
                 <p class="text-[10px] font-medium ${isToday ? 'text-rose-700 font-bold' : isSoon ? 'text-amber-700' : 'text-slate-500'} mt-0.5">
-                  ${escapeHtml(e.provider)} • ${e.overdue ? `<span class="text-rose-700 font-bold">OVERDUE ${e.overdue.days}d • Bounce ${formatINR(e.overdue.bounce)} + Penalty ${formatINR(e.overdue.penalty)} + ECS ${formatINR(e.overdue.ecs)} jud gaya</span>` : statusLabel + ' • Tap breakdown'}
+                  ${escapeHtml(e.provider)} • ${e.overdue ? `<span class="text-rose-700 font-bold">OVERDUE ${e.overdue.days}d • Bounce ${formatINR(e.overdue.bounce)} + ECS ${formatINR(e.overdue.ecs)} jud gaya</span>` : statusLabel + ' • Tap breakdown'}
                 </p>
               </div>
               <div class="text-right shrink-0">
@@ -1998,7 +1998,8 @@ function parseDMY(s) {
   const d = new Date(str); return Number.isNaN(d.getTime()) ? null : d;
 }
 function carEmiDue(e, emiAmount) {
-  return parseAmount(e && (e.totalAmount ?? e.emiAmount)) || emiAmount || 0;
+  const total = parseAmount(e && (e.totalAmount ?? e.emiAmount)) || emiAmount || 0;
+  return Math.max(0, total - parseAmount(e && e.penalty));
 }
 /* Pure Car Loan hisab — sync data (emis) ho to usi se, warna summary values (labelled). */
 function computeCarLoan(cl, now = new Date()) {
@@ -2040,7 +2041,7 @@ function computeCarLoan(cl, now = new Date()) {
     }
     if (nextDate && nextDate < today) {
       overdueDays = Math.round((today - nextDate) / 86400000);
-      overdueCharge = 1500 + 590 + overdueDays * 25;
+      overdueCharge = 1500 + 590;
       currentDue += overdueCharge;
     }
   }
@@ -2151,7 +2152,7 @@ function renderCarLoan() {
       <div class="flex flex-wrap justify-between gap-3">
         <div><p class="text-[11px] uppercase tracking-wide text-indigo-100">Car Loan ${cl.vehicle ? '• ' + escapeHtml(cl.vehicle) : ''}</p>
         <h2 class="text-2xl font-extrabold mt-1">${closed ? '🎉 Loan Closed' : formatINR(currentDue)}</h2>
-        <p class="text-xs text-indigo-50">${closed ? 'Sab EMI paid ho gayi — koi next EMI nahi hai.' : `Current EMI${partialPaid > 0 ? ` (partial ${formatINR(partialPaid)} paid, baki)` : ''} • Due ${nextLabel}${overdueDays ? ` • <strong class="text-rose-100">OVERDUE ${overdueDays}d, bounce+penalty+ECS ${formatINR(overdueCharge)} juda hai</strong>` : ''}`}</p>
+        <p class="text-xs text-indigo-50">${closed ? 'Sab EMI paid ho gayi — koi next EMI nahi hai.' : `Current EMI${partialPaid > 0 ? ` (partial ${formatINR(partialPaid)} paid, baki)` : ''} • Due ${nextLabel}${overdueDays ? ` • <strong class="text-rose-100">OVERDUE ${overdueDays}d, bounce+ECS ${formatINR(overdueCharge)} juda hai</strong>` : ''}`}</p>
         <p class="text-[10px] text-indigo-200 mt-0.5">${sourceNote}</p></div>
         <div class="text-right"><p class="text-[11px] text-indigo-100">EMI Paid / Left</p><p class="text-xl font-extrabold">${paidCount} / ${leftCount}</p><p class="text-[11px] text-indigo-50">Total ${totalEmi} EMI</p></div>
       </div>
@@ -2181,7 +2182,7 @@ function renderCarLoan() {
       <p class="text-[11px] text-slate-600 mb-2">Pay Date • Pay By • Pay Amount</p>
       ${last6.length ? `<div class="divide-y divide-slate-100">${last6.map(e => { const due = carEmiDue(e, emiAmount), pay = parseAmount(e.payAmount); return `<div class="py-2.5 flex justify-between gap-2 text-xs">
         <div><p class="font-bold text-slate-900">${escapeHtml(e.installment || '')} EMI${pay < due - 0.5 ? ' <span class="text-amber-700">(Partial)</span>' : ''}</p><p class="text-[10px] text-slate-600">EMI ${escapeHtml(e.emiDate || '')} • Pay ${escapeHtml(e.payDate || '-')} • By ${escapeHtml(e.payBy || '-')}</p></div>
-        <div class="text-right"><p class="font-bold text-emerald-700">${formatINR(pay)}</p><p class="text-[10px] text-slate-500">Total ${formatINR(due)}${Number(e.bounce || 0) + Number(e.penalty || 0) + Number(e.ecs || 0) > 0 ? ` • Charges ${formatINR(Number(e.bounce || 0) + Number(e.penalty || 0) + Number(e.ecs || 0))}` : ''}</p></div></div>`; }).join('')}</div>`
+        <div class="text-right"><p class="font-bold text-emerald-700">${formatINR(pay)}</p><p class="text-[10px] text-slate-500">Total ${formatINR(due)}${Number(e.bounce || 0) + Number(e.ecs || 0) > 0 ? ` • Charges ${formatINR(Number(e.bounce || 0) + Number(e.ecs || 0))}` : ''}</p></div></div>`; }).join('')}</div>`
       : '<p class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">Sheet se Car Loan data sync hone ke baad last 6 EMI yahan dikhengi. Apps Script update + redeploy baki hai — tab tak upar wala summary sheet ke hisab se hai, koi data delete nahi hua.</p>'}
     </div>`;
   const monthSel = document.getElementById('carLoanMonthSelect');
