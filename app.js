@@ -42,6 +42,14 @@ function isAutoLinkedCredit(t) {
 }
 /* Internal transfer debit: bank -> card bill/EMI/loan. Kharcha pehle card spend me gin chuka,
    isliye monthly/today expense debit me dobara nahi ginte (Bill+EMI Paid card me alag dikhta hai). */
+function isFutureTx(t){const k=txDateKey(t&&t.date);return !!k&&k>localDateStr();}
+function isAdjustmentTx(t){return /manual adjustment|balance update/i.test(String((t&&t.category)||'')+' '+String((t&&t.merchant)||''));}
+/* EMI paid amount is month, ID se match (naam ke pehle shabd se nahi), future payment nahi */
+function emiPaidThisMonth(targets){
+  const mk=getCurrentMonthKey();
+  return state.transactions.filter(t=>normTxType(t.type)==='debit'&&normalizeMonthKey(t.date)===mk&&!isFutureTx(t)&&targets.includes(String(t.payTarget||'')))
+    .reduce((sum,t)=>sum+parseAmount(t.amount),0);
+}
 function isInternalPayDebit(t) {
   return !!t && normTxType(t.type) === 'debit' && /^(card_bill|card_emi|loan):/.test(String(t.payTarget || ''));
 }
@@ -273,7 +281,7 @@ function getBillingCycle(card, now=new Date()){
 }
 function billingHtml(c){
   const b=getBillingCycle(c);
-  const dueTxt=b.dueInDays<0?`${Math.abs(b.dueInDays)} din overdue`:b.dueInDays===0?'AAJ due hai':`${b.dueInDays} din me due`;
+  const dueTxt=b.billedDue<=0?'Paid ✓ — koi bill due nahi':b.dueInDays<0?`${Math.abs(b.dueInDays)} din overdue`:b.dueInDays===0?'AAJ due hai':`${b.dueInDays} din me due`;
   return `<div class="bg-indigo-50/70 border border-indigo-100 rounded-xl px-2.5 py-2 text-[11px] space-y-1">
     <div class="flex justify-between"><span class="text-indigo-900 font-semibold">🧾 Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
     <div class="flex justify-between"><span class="text-slate-600">Due ${fmtD(b.due)} • ${dueTxt}</span><span class="text-slate-500">Stmt ${b.stmtDay} tarikh</span></div>
@@ -281,17 +289,23 @@ function billingHtml(c){
     <p class="text-[10px] text-slate-400">Statement ke baad ka kharcha next bill me aayega.</p></div>`;
 }
 
-function getOverdueInfo(dueDateStr, matchNames) {
+function getOverdueInfo(dueDateStr, matchNames, targets, dueAmount) {
   const m = String(dueDateStr || '').match(/\d{1,2}/); if (!m) return null;
   const dueDay = parseInt(m[0], 10); const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const due = new Date(now.getFullYear(), now.getMonth(), Math.min(dueDay, new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()));
   if (due >= today) return null;
   const mk = getCurrentMonthKey();
-  const paidThisMonth = state.transactions.some(t => t.type === 'debit' && normalizeMonthKey(t.date) === mk &&
-    (/emi|loan/i.test(`${t.merchant} ${t.category}`) || String(t.payTarget || '').startsWith('loan:') || String(t.payTarget || '').startsWith('card_emi:')) &&
-    (!matchNames || matchNames.some(n => `${t.merchant}`.toLowerCase().includes(String(n).toLowerCase().split(' ')[0]))));
-  if (paidThisMonth) return null;
+  if (targets && targets.length) {
+    const paid = emiPaidThisMonth(targets);
+    if (dueAmount > 0 && paid >= dueAmount - 0.5) return null;
+    if (paid > 0 && !(dueAmount > 0)) return null;
+  } else {
+    const paidThisMonth = state.transactions.some(t => normTxType(t.type) === 'debit' && normalizeMonthKey(t.date) === mk && !isFutureTx(t) &&
+      (/emi|loan/i.test(`${t.merchant} ${t.category}`) || String(t.payTarget || '').startsWith('loan:') || String(t.payTarget || '').startsWith('card_emi:')) &&
+      (!matchNames || matchNames.some(n => `${t.merchant}`.toLowerCase().includes(String(n).toLowerCase()))));
+    if (paidThisMonth) return null;
+  }
   const days = Math.round((today - due) / 86400000);
   /* Sab paid month me assumed charges nahi: actual bounce/ECS sirf history me dikhega, current due me nahi */
   return { days, bounce: 0, ecs: 0, total: 0 };
@@ -300,7 +314,7 @@ function getUpcomingEmis() {
   const items = [];
 
   // Combine ALL Slice Borrows into a single combined EMI row
-  const sliceLoans = state.loans.filter(l => l.provider === 'Slice' && ((Number(l.emi) || 0) > 0 || (Number(l.outstanding) || 0) > 0));
+  const sliceLoans = state.loans.filter(l => l.provider === 'Slice' && !isClosedLoan(l) && ((Number(l.emi) || 0) > 0 || (Number(l.outstanding) || 0) > 0));
   if (sliceLoans.length > 0) {
     const combinedEmi = sliceLoans.reduce((s, l) => s + (Number(l.emi) || 0), 0);
     const soonest = sliceLoans
@@ -321,12 +335,13 @@ function getUpcomingEmis() {
       monthlyInterestEst: 0,
       rateAnnual: 0,
       subItems: sliceLoans,
+      targets: sliceLoans.map(l => `loan:${l.id}`),
       source: 'slice'
     });
   }
 
   // Separate rows for non-Slice Loans (Personal Loan, Card EMI, Other App)
-  state.loans.filter(l => l.provider !== 'Slice').forEach(l => {
+  state.loans.filter(l => l.provider !== 'Slice' && !isClosedLoan(l)).forEach(l => {
     const emiAmt = Number(l.emi) || 0;
     if (emiAmt <= 0 && (Number(l.outstanding) || 0) <= 0) return;
     const dueInfo = getDaysUntilDueDay(l.dueDate);
@@ -344,6 +359,7 @@ function getUpcomingEmis() {
       remMonths: Number(l.remMonths) || 0,
       monthlyInterestEst: 0,
       rateAnnual: 0,
+      targets: [`loan:${l.id}`],
       source: 'loan'
     });
   });
@@ -352,6 +368,7 @@ function getUpcomingEmis() {
   state.cards.forEach(c => {
     const emiOut = Number(c.emiOutstanding) || 0;
     const emiMo = Number(c.emiMonthly) || 0;
+    if (isClosedCardEmi(c)) return;
     if (emiOut <= 0 && emiMo <= 0) return;
     const rate = Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual;
     const monthlyInterestEst = emiOut * (rate / 12 / 100);
@@ -371,13 +388,17 @@ function getUpcomingEmis() {
       remMonths: Number(c.emiRemMonths) || 0,
       monthlyInterestEst,
       rateAnnual: rate,
+      targets: [`card_emi:${c.id}`],
       source: 'card'
     });
   });
 
   items.forEach(e => {
-    const od = getOverdueInfo(e.dueDate, [e.name]);
-    if (od) { e.overdue = od; e.totalHit = round2(e.totalHit + od.total); }
+    /* Is month paid (ID match) to upcoming/alert/left me bacha hua hi dikhega — paid EMI due nahi */
+    e.paidThisMonth = emiPaidThisMonth(e.targets || []);
+    e.remainingThisMonth = Math.max(0, round2(e.totalHit - e.paidThisMonth));
+    const od = e.remainingThisMonth > 0.5 ? getOverdueInfo(e.dueDate, [e.name], e.targets, e.totalHit) : null;
+    if (od) { e.overdue = od; }
   });
   return items.sort((a, b) => {
     /* Overdue sabse pehle (zyada din overdue upar), phir due date order */
@@ -392,23 +413,40 @@ function getUpcomingEmis() {
 
 /* ---------------- Storage & Utility Helpers ---------------- */
 
+function normalizeStateData(p) {
+  if (!p || typeof p !== 'object') return null;
+  const numFields = (o, fields) => { fields.forEach(f => { if (o[f] != null) o[f] = parseAmount(o[f]); }); return o; };
+  const clean = (arr, fields) => Array.isArray(arr) ? arr.filter(x => x && typeof x === 'object').map(x => numFields({ ...x }, fields)) : undefined;
+  return {
+    banks: clean(p.banks, ['balance']),
+    cards: clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths']),
+    loans: clean(p.loans, ['outstanding','emi','totalMonths','remMonths','totalPaid']),
+    transactions: Array.isArray(p.transactions) ? p.transactions.filter(t => t && typeof t === 'object').map(t => ({ ...t, type: normTxType(t.type), amount: Math.abs(parseAmount(t.amount)) })) : undefined,
+    sliceLimit: p.sliceLimit, carLoan: (p.carLoan && typeof p.carLoan === 'object') ? p.carLoan : (p.carLoan === null ? null : undefined)
+  };
+}
 function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const p = JSON.parse(raw);
+      let p;
+      try { p = normalizeStateData(JSON.parse(raw)); } catch (e) {
+        try { localStorage.setItem(STORAGE_KEY + '_corrupt_backup', raw); } catch (e2) {}
+        return;
+      }
+      if (!p) return;
       if (Array.isArray(p.banks)) state.banks = p.banks; /* khaali list bhi valid hai — defaults wapas nahi aayenge */
       if (Array.isArray(p.cards)) { /* saare card remove kiye to khaali hi rahega */
         state.cards = p.cards.map(c => ({
           ...c,
-          emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual,
+          emiRateAnnual: c.emiRateAnnual != null && c.emiRateAnnual !== '' ? Number(c.emiRateAnnual) : getCardRule(c.id).emiRateAnnual,
           statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
         }));
       }
       if (Array.isArray(p.loans)) state.loans = p.loans;
       if (Array.isArray(p.transactions)) state.transactions = p.transactions;
       if (Number(p.sliceLimit) > 0) state.sliceLimit = Number(p.sliceLimit);
-      if (p.carLoan) state.carLoan = p.carLoan;
+      if (p.carLoan !== undefined) state.carLoan = p.carLoan;
     }
   } catch (e) {}
 }
@@ -423,7 +461,7 @@ function saveState() {
       transactions: state.transactions,
       carLoan: state.carLoan
     }));
-  } catch (e) {}
+  } catch (e) { try { showToast('Local save fail — storage full ho sakta hai. Export kar lo.'); } catch (e2) {} }
 }
 
 function getSavedTab() {
@@ -641,8 +679,8 @@ function getCurrentMonthKey() {
 
 function populateDropdowns() {
   const html = [
-    '<optgroup label="Banks">' + state.banks.map(b => `<option value="${b.id}">${b.name}</option>`).join('') + '</optgroup>',
-    '<optgroup label="Credit Cards">' + state.cards.map(c => `<option value="${c.id}">${c.name}</option>`).join('') + '</optgroup>',
+    '<optgroup label="Banks">' + state.banks.map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)}</option>`).join('') + '</optgroup>',
+    '<optgroup label="Credit Cards">' + state.cards.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('') + '</optgroup>',
     '<optgroup label="Loans"><option value="slice_loan">Slice Borrow</option><option value="personal_loan">Personal / Other Loan</option></optgroup>'
   ].join('');
   const pAcc = document.getElementById('pAccount');
@@ -652,49 +690,38 @@ function populateDropdowns() {
 
   const calcCard = document.getElementById('calcCard');
   if (calcCard) {
-    calcCard.innerHTML = state.cards.length ? state.cards.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('') : '<option value="">Koi card nahi hai</option>';
+    calcCard.innerHTML = state.cards.length ? state.cards.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join('') : '<option value="">Koi card nahi hai</option>';
   }
   populatePayTargetDropdown();
 }
 
-function normalizeMonthKey(dateStr) {
-  if (!dateStr) return '';
-  const s = String(dateStr).trim();
-  const iso = s.match(/^(\d{4})[-/](\d{1,2})/);
-  if (iso) return `${iso[1]}-${String(iso[2]).padStart(2, '0')}`;
-  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
-  if (dmy) return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}`;
-  const dt = new Date(s);
-  if (!Number.isNaN(dt.getTime())) {
-    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
-  }
-  return '';
-}
-
 function txDateKey(dateStr) {
   if (!dateStr) return '';
-  const s = String(dateStr).trim();
-  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
-  if (iso) return `${iso[1]}-${String(iso[2]).padStart(2, '0')}-${String(iso[3]).padStart(2, '0')}`;
-  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
-  if (dmy) return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
-  const dt = new Date(s);
+  const str = String(dateStr).trim();
+  const valid = (y, m, d) => { const dt = new Date(y, m - 1, d); return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d; };
+  const iso = str.match(/^(\d{4})[-\/](\d{1,2})[-\/](\d{1,2})/);
+  if (iso) return valid(+iso[1], +iso[2], +iso[3]) ? `${iso[1]}-${String(iso[2]).padStart(2, '0')}-${String(iso[3]).padStart(2, '0')}` : '';
+  const dmy = str.match(/^(\d{1,2})[-\/](\d{1,2})[-\/](\d{4})/);
+  if (dmy) return valid(+dmy[3], +dmy[2], +dmy[1]) ? `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}` : '';
+  const dt = new Date(str);
   return Number.isNaN(dt.getTime()) ? '' : localDateStr(dt);
 }
+function normalizeMonthKey(dateStr) {
+  const k = txDateKey(dateStr);
+  return k ? k.slice(0, 7) : '';
+}
 
-function isEmiPaidTx(t){return normTxType(t.type)==='debit'&&(isInternalPayDebit(t)||/emi paid|loan.*paid|bill paid/i.test(t.merchant||''));}
+function isEmiPaidTx(t){return normTxType(t.type)==='debit'&&!isFutureTx(t)&&(isInternalPayDebit(t)||/emi\s*(paid|payment)|loan.*(paid|payment)|bill\s*(paid|payment)|ecs|nach/i.test(t.merchant||''));}
 function getEmiLeftThisMonth(){
-  const now=new Date(), mk=getCurrentMonthKey();
-  const paidNames=state.transactions.filter(t=>isEmiPaidTx(t)&&normalizeMonthKey(t.date)===mk).map(t=>String(t.merchant||'').toLowerCase());
+  const now=new Date();
   const left=getUpcomingEmis().filter(e=>{
+    if(!(e.remainingThisMonth>0.5)) return false;
     if(e.overdue) return true;
     if(!e.dueInfo) return false;
     const cand=new Date(now.getFullYear(),now.getMonth(),now.getDate()+e.dueInfo.diffDays);
-    if(cand.getMonth()!==now.getMonth()||cand.getFullYear()!==now.getFullYear()) return false;
-    const first=String(e.name||'').toLowerCase().split(' ')[0];
-    return !paidNames.some(n=>first&&n.includes(first));
-  }).map(e=>({name:e.name,provider:e.provider,amount:e.totalHit||e.amount,dueLabel:e.overdue?`${e.overdue.days} din OVERDUE`:(e.dueInfo?`Due ${e.dueInfo.label}`:'Due date nahi'),overdue:!!e.overdue}));
-  try{const cl=computeCarLoan(state.carLoan);if(!cl.closed&&cl.nextDate&&cl.nextDate.getMonth()===now.getMonth()&&cl.nextDate.getFullYear()===now.getFullYear()&&cl.currentDue>0&&!paidNames.some(n=>n.includes('car')))left.push({name:'Car Loan EMI',provider:'Car Loan',amount:cl.currentDue,dueLabel:cl.overdueDays>0?`${cl.overdueDays} din OVERDUE`:`Due ${fmtD(cl.nextDate)}`,overdue:cl.overdueDays>0});}catch(e){}
+    return cand.getMonth()===now.getMonth()&&cand.getFullYear()===now.getFullYear();
+  }).map(e=>({name:e.name,provider:e.provider,amount:e.remainingThisMonth,dueLabel:e.overdue?`${e.overdue.days} din OVERDUE`:(e.dueInfo?`Due ${e.dueInfo.label}`:'Due date nahi'),overdue:!!e.overdue}));
+  try{const cl=computeCarLoan(state.carLoan);if(cl.hasData&&!cl.closed&&cl.nextDate&&cl.nextDate.getMonth()===now.getMonth()&&cl.nextDate.getFullYear()===now.getFullYear()&&cl.currentDue>0)left.push({name:'Car Loan EMI',provider:'Car Loan',amount:cl.currentDue,dueLabel:cl.overdueDays>0?`${cl.overdueDays} din OVERDUE`:`Due ${fmtD(cl.nextDate)}`,overdue:cl.overdueDays>0});}catch(e){}
   return left;
 }
 function openHistoryFiltered(period, type) {
@@ -753,8 +780,8 @@ function renderUpcomingEmisCard() {
   const emis = getUpcomingEmis();
   const totalBase = emis.reduce((s, e) => s + (Number(e.amount) || 0), 0);
   const totalGst = emis.reduce((s, e) => s + (Number(e.gstEstimate) || 0), 0);
-  const totalWithGst = totalBase + totalGst;
-  const dueTodayCount = emis.filter(e => e.dueInfo && e.dueInfo.diffDays === 0).length;
+  const totalWithGst = emis.reduce((s, e) => s + (Number(e.remainingThisMonth) || 0), 0);
+  const dueTodayCount = emis.filter(e => e.dueInfo && e.dueInfo.diffDays === 0 && e.remainingThisMonth > 0.5).length;
   const overdueCount = emis.filter(e => e.overdue).length;
 
   box.innerHTML = `
@@ -774,14 +801,15 @@ function renderUpcomingEmisCard() {
       </div>
       <div class="text-right">
         <p class="text-lg font-extrabold text-slate-900">${formatINR(totalWithGst)}</p>
-        <p class="text-[10px] text-slate-500">${totalGst > 0 ? `Base ${formatINR(totalBase)} + GST ~${formatINR(totalGst)}` : 'Total Monthly EMI'}</p>
+        <p class="text-[10px] text-slate-500">Is month baki • Base ${formatINR(totalBase)}${totalGst > 0 ? ` + GST ~${formatINR(totalGst)}` : ''}</p>
       </div>
     </div>
     ${emis.length === 0 ? `<p class="text-xs text-slate-400 bg-slate-50/70 rounded-xl px-3.5 py-3">Abhi koi active Card EMI, Slice Borrow ya Personal Loan EMI nahi hai.</p>` : `
       <div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">
         ${emis.map(e => {
-          const isToday = e.dueInfo && e.dueInfo.diffDays === 0;
-          const isSoon = e.dueInfo && e.dueInfo.diffDays > 0 && e.dueInfo.diffDays <= 3;
+          const paidFull = !(e.remainingThisMonth > 0.5);
+          const isToday = !paidFull && e.dueInfo && e.dueInfo.diffDays === 0;
+          const isSoon = !paidFull && e.dueInfo && e.dueInfo.diffDays > 0 && e.dueInfo.diffDays <= 3;
           const rowClass = (isToday || e.overdue)
             ? 'emi-due-today'
             : isSoon
@@ -801,12 +829,12 @@ function renderUpcomingEmisCard() {
                   <span class="truncate">${escapeHtml(e.name)}</span>
                 </p>
                 <p class="text-[10px] font-medium ${isToday ? 'text-rose-700 font-bold' : isSoon ? 'text-amber-700' : 'text-slate-500'} mt-0.5">
-                  ${escapeHtml(e.provider)} • ${e.overdue ? `<span class="text-rose-700 font-bold">OVERDUE ${e.overdue.days}d</span>` : statusLabel + ' • Tap breakdown'}
+                  ${escapeHtml(e.provider)} • ${paidFull ? '<span class="text-emerald-700 font-bold">Is month PAID ✓</span>' : e.overdue ? `<span class="text-rose-700 font-bold">OVERDUE ${e.overdue.days}d</span>` : statusLabel + ' • Tap breakdown'}
                 </p>
               </div>
               <div class="text-right shrink-0">
-                <p class="text-sm font-bold ${isToday ? 'text-rose-700' : 'text-slate-900'}">${formatINR(e.totalHit)}</p>
-                ${e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. GST ~${formatINR(e.gstEstimate)}</p>` : ''}
+                <p class="text-sm font-bold ${isToday ? 'text-rose-700' : paidFull ? 'text-emerald-700' : 'text-slate-900'}">${formatINR(paidFull ? e.totalHit : e.remainingThisMonth)}</p>
+                ${paidFull ? '<p class="text-[10px] text-emerald-700">Paid ✓</p>' : e.paidThisMonth > 0 ? `<p class="text-[10px] text-amber-700">${formatINR(e.paidThisMonth)} paid, baki</p>` : e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. GST ~${formatINR(e.gstEstimate)}</p>` : ''}
               </div>
             </button>`;
         }).join('')}
@@ -839,8 +867,8 @@ function renderUpcomingEmiDetail(emis) {
     : '';
 
   const payTargetVal = e.source === 'card' ? `card_emi:${e.id}` : (e.source === 'loan' ? `loan:${e.id}` : '');
-  const payBtn = payTargetVal
-    ? `<button type="button" data-pay-emi-target="${escapeHtml(payTargetVal)}" data-pay-emi-amt="${round2(e.totalHit || e.amount)}" data-pay-emi-name="${escapeHtml(e.name)}" class="text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg">Pay EMI</button>`
+  const payBtn = (payTargetVal && e.remainingThisMonth > 0.5)
+    ? `<button type="button" data-pay-emi-target="${escapeHtml(payTargetVal)}" data-pay-emi-amt="${round2(e.remainingThisMonth != null ? e.remainingThisMonth : (e.totalHit || e.amount))}" data-pay-emi-name="${escapeHtml(e.name)}" class="text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg">Pay EMI</button>`
     : '';
   const editBtn = payBtn + (e.source === 'card'
     ? ` <button type="button" data-quick-edit-card="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Card EMI</button>`
@@ -1030,8 +1058,9 @@ function renderDueAlerts() {
     }
   });
   getUpcomingEmis().forEach(e => {
-    if (e.overdue) alerts.push({ tab: 'loans', overdue: true, days: -e.overdue.days, text: `${e.name} EMI ${formatINR(e.totalHit)} — ${e.overdue.days} din OVERDUE` });
-    else if (e.dueInfo && e.dueInfo.diffDays <= 3) alerts.push({ tab: 'loans', overdue: false, days: e.dueInfo.diffDays, text: `${e.name} EMI ${formatINR(e.totalHit)} — ${e.dueInfo.diffDays === 0 ? 'AAJ due hai' : e.dueInfo.diffDays + ' din me due'} (${e.dueInfo.label})` });
+    if (!(e.remainingThisMonth > 0.5)) return;
+    if (e.overdue) alerts.push({ tab: 'loans', overdue: true, days: -e.overdue.days, text: `${e.name} EMI ${formatINR(e.remainingThisMonth)} — ${e.overdue.days} din OVERDUE` });
+    else if (e.dueInfo && e.dueInfo.diffDays <= 3) alerts.push({ tab: 'loans', overdue: false, days: e.dueInfo.diffDays, text: `${e.name} EMI ${formatINR(e.remainingThisMonth)} — ${e.dueInfo.diffDays === 0 ? 'AAJ due hai' : e.dueInfo.diffDays + ' din me due'} (${e.dueInfo.label})` });
   });
   alerts.sort((a, b) => a.days - b.days);
   if (!alerts.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
@@ -1052,7 +1081,7 @@ function renderMonthlyChart() {
     months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
   }
   const data = months.map(mk => {
-    const txs = state.transactions.filter(t => normalizeMonthKey(t.date) === mk);
+    const txs = state.transactions.filter(t => normalizeMonthKey(t.date) === mk && !isFutureTx(t) && !isAdjustmentTx(t));
     return { mk,
       credit: txs.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t)).reduce((s, t) => s + parseAmount(t.amount), 0),
       debit: txs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t)).reduce((s, t) => s + parseAmount(t.amount), 0) };
@@ -1060,7 +1089,7 @@ function renderMonthlyChart() {
   const max = Math.max(1, ...data.flatMap(d => [d.credit, d.debit]));
   /* Top spending: is mahine account + category (bill/EMI transfer excluded) */
   const curMk = getCurrentMonthKey();
-  const spend = state.transactions.filter(t => normalizeMonthKey(t.date) === curMk && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
+  const spend = state.transactions.filter(t => normalizeMonthKey(t.date) === curMk && !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   const byAcc = {}, byCat = {};
   spend.forEach(t => {
     byAcc[t.accountId] = (byAcc[t.accountId] || 0) + parseAmount(t.amount);
@@ -1108,15 +1137,16 @@ function renderOverview() {
   const totalBankBal = state.banks.reduce((s, b) => s + (Number(b.balance) || 0), 0);
   const totalCardOut = state.cards.reduce((s, c) => s + (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0), 0);
   const totalCardAvail = getTotalCardAvailable();
-  const totalLoansOut = state.loans.reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
+  const totalLoansOut = state.loans.filter(l => !isClosedLoan(l)).reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
+  let carUnpaid = 0; try { const _cl = computeCarLoan(state.carLoan); if (_cl.hasData && !_cl.closed) carUnpaid = _cl.unpaid || 0; } catch (e) {}
 
-  const allPeriodTxs = state.transactions.filter(t => state.monthFilter === 'all' || normalizeMonthKey(t.date) === state.monthFilter);
+  const allPeriodTxs = state.transactions.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && (state.monthFilter === 'all' || normalizeMonthKey(t.date) === state.monthFilter));
   const allCredits = allPeriodTxs.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
   /* Bill/EMI/loan payment debit internal transfer hai — kharcha card spend me gin chuka.
      Expense debit se bahar, neeche Bill+EMI Paid me alag dikhta hai. */
   const allDebits = allPeriodTxs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
-  const allSumCredit = allCredits.reduce((s, t) => s + Number(t.amount || 0), 0);
-  const allSumDebit = allDebits.reduce((s, t) => s + Number(t.amount || 0), 0);
+  const allSumCredit = allCredits.reduce((s, t) => s + parseAmount(t.amount), 0);
+  const allSumDebit = allDebits.reduce((s, t) => s + parseAmount(t.amount), 0);
   const periodLabel = state.monthFilter === 'all' ? 'All time' : getMonthDisplayLabel(state.monthFilter);
 
   document.getElementById('kpiBankBalance').textContent = formatINR(totalBankBal);
@@ -1125,18 +1155,18 @@ function renderOverview() {
   document.getElementById('kpiCreditCount').textContent = `${allCredits.length} credit • ${periodLabel} • Tap: sirf ye`;
   document.getElementById('kpiDebits').textContent = formatINR(allSumDebit);
   document.getElementById('kpiDebitCount').textContent = `${allDebits.length} debit • ${periodLabel} • bill/EMI transfer excluded • Tap: sirf ye`;
-  document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut);
-  document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)} • Loan ${formatINR(totalLoansOut)}`;
+  document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut + carUnpaid);
+  document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)} • Loan ${formatINR(totalLoansOut)}${carUnpaid ? ' • Car ' + formatINR(carUnpaid) : ''}`;
   const todayStr = localDateStr();
   const todayTxs = state.transactions.filter(t => txDateKey(t.date) === todayStr && !isAutoLinkedCredit(t));
   const tCr = todayTxs.filter(t => normTxType(t.type) === 'credit'), tDb = todayTxs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
-  document.getElementById('kpiTodayCredit').textContent = formatINR(tCr.reduce((s, t) => s + Number(t.amount || 0), 0));
+  document.getElementById('kpiTodayCredit').textContent = formatINR(tCr.reduce((s, t) => s + parseAmount(t.amount), 0));
   document.getElementById('kpiTodayCreditMeta').textContent = `${tCr.length} entry • Aaj • Tap: sirf aaj`;
-  document.getElementById('kpiTodayDebit').textContent = formatINR(tDb.reduce((s, t) => s + Number(t.amount || 0), 0));
+  document.getElementById('kpiTodayDebit').textContent = formatINR(tDb.reduce((s, t) => s + parseAmount(t.amount), 0));
   document.getElementById('kpiTodayDebitMeta').textContent = `${tDb.length} entry • Aaj • Tap: sirf aaj`;
-  const loanEmiPaid = allPeriodTxs.filter(isEmiPaidTx);
-  document.getElementById('kpiLoanEmiPaid').textContent = formatINR(loanEmiPaid.reduce((s, t) => s + Number(t.amount || 0), 0));
-  document.getElementById('kpiLoanEmiPaidMeta').textContent = `${loanEmiPaid.length} payment • ${periodLabel} • Tap details`;
+  const loanEmiPaid = state.transactions.filter(t => normalizeMonthKey(t.date) === getCurrentMonthKey() && isEmiPaidTx(t));
+  document.getElementById('kpiLoanEmiPaid').textContent = formatINR(loanEmiPaid.reduce((s, t) => s + parseAmount(t.amount), 0));
+  document.getElementById('kpiLoanEmiPaidMeta').textContent = `${loanEmiPaid.length} payment • Is month • Tap details`;
   const emiLeft = getEmiLeftThisMonth();
   const leftEl=document.getElementById('kpiLoanEmiLeft'), leftMeta=document.getElementById('kpiLoanEmiLeftMeta');
   if(leftEl) leftEl.textContent = formatINR(emiLeft.reduce((s,e)=>s+Number(e.amount||0),0));
@@ -1690,6 +1720,7 @@ async function pushTxToSheet(tx) {
       body: JSON.stringify({
         key: getApiKey(),
         action: 'addTx',
+        id: tx.id, accountId: tx.accountId, payTarget: tx.payTarget || '',
         date: tx.date,
         type: tx.type === 'credit' ? 'Credit' : 'Debit',
         amount: tx.amount,
@@ -1713,6 +1744,7 @@ async function deleteTxFromSheet(tx) {
       body: JSON.stringify({
         key: getApiKey(),
         action: 'deleteTx',
+        id: tx.id, accountId: tx.accountId, payTarget: tx.payTarget || '',
         date: tx.date,
         type: tx.type === 'credit' ? 'Credit' : 'Debit',
         amount: tx.amount,
@@ -1739,7 +1771,9 @@ async function deleteLoanFromSheet(loanId) {
   } catch (e) {}
 }
 
+let _syncSeq = 0;
 async function syncFromGoogleSheet(showMsg = false) {
+  const mySeq = ++_syncSeq;
   const btn = document.getElementById('syncSheetBtn');
   const icon = btn ? btn.querySelector('svg, i') : null;
   if (icon) icon.classList.add('animate-spin');
@@ -1749,7 +1783,12 @@ async function syncFromGoogleSheet(showMsg = false) {
       if (showMsg) showToast('Secret key required to sync.');
       return;
     }
-    const res = await fetch(getSheetApiUrl() + '?key=' + encodeURIComponent(apiKey) + '&t=' + Date.now());
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let res;
+    try { res = await fetch(getSheetApiUrl() + '?key=' + encodeURIComponent(apiKey) + '&t=' + Date.now(), { signal: ctrl.signal }); }
+    finally { clearTimeout(timer); }
+    if (mySeq !== _syncSeq) return; /* purana sync naye ko overwrite nahi karega */
     const raw = await res.text();
     let data;
     try { data = JSON.parse(raw); } catch (e) {
@@ -1773,7 +1812,20 @@ async function syncFromGoogleSheet(showMsg = false) {
       if (showMsg) showToast('Sync failed — HTTP ' + res.status);
       return;
     }
-    if (Array.isArray(data.transactions)) {
+    /* Pehle banks/cards/loans (numeric normalize), phir transactions map — custom card orphan nahi hoga */
+    const normData = normalizeStateData(data);
+    if (normData.banks) state.banks = normData.banks;
+    if (normData.cards) {
+      state.cards = normData.cards.map(c => ({
+        ...c,
+        emiRateAnnual: c.emiRateAnnual != null && c.emiRateAnnual !== '' ? Number(c.emiRateAnnual) : getCardRule(c.id).emiRateAnnual,
+        statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
+      }));
+    }
+    if (normData.loans) state.loans = normData.loans;
+    if (Number(data.sliceLimit) > 0) state.sliceLimit = Number(data.sliceLimit);
+    if (data.carLoan !== undefined) state.carLoan = data.carLoan;
+    if (Array.isArray(data.transactions) && data.transactions.length) {
       const seen = new Set();
       const cleaned = [];
       data.transactions.forEach(t => {
@@ -1801,25 +1853,15 @@ async function syncFromGoogleSheet(showMsg = false) {
           source: t.source || 'Sheet',
           payTarget: t.payTarget || undefined
         };
-        /* Dedup me merchant bhi: same amount/date/account ke alag kharche na udein */
-        const key = `${txDateKey(norm.date) || norm.date}|${norm.type}|${norm.amount}|${norm.accountId}|${norm.merchant.toLowerCase()}`;
-        if (seen.has(key)) return;
-        seen.add(key);
+        /* Dedup sirf stable id par — same amount/merchant ke asli duplicate kharche nahi udenge */
+        if (t.id) { if (seen.has(t.id)) return; seen.add(t.id); }
         cleaned.push(norm);
       });
-      state.transactions = cleaned;
+      if (cleaned.length) state.transactions = cleaned;
+      else if (showMsg) showToast('Sheet se transactions khaali aaye — purana data rakha hai.');
+    } else if (Array.isArray(data.transactions) && !data.transactions.length && state.transactions.length) {
+      if (showMsg) showToast('Sheet transactions khaali — local data delete nahi kiya.');
     }
-    if (Array.isArray(data.banks)) state.banks = data.banks;
-    if (Array.isArray(data.cards)) {
-      state.cards = data.cards.map(c => ({
-        ...c,
-        emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual,
-        statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
-      }));
-    }
-    if (Array.isArray(data.loans)) state.loans = data.loans;
-    if (Number(data.sliceLimit) > 0) state.sliceLimit = Number(data.sliceLimit);
-    if (data.carLoan) state.carLoan = data.carLoan;
 
     saveState();
     populateDropdowns();
@@ -1840,10 +1882,15 @@ async function syncFromGoogleSheet(showMsg = false) {
 
 function parseSmsText(text) {
   const low = text.toLowerCase();
+  /* OTP / declined / failed transaction nahi hai */
+  const blockedReason = /\botp\b|one[ -]?time password|do not share/.test(low) ? 'Ye OTP message hai, transaction nahi — save nahi hoga.'
+    : /(declined|failed|unsuccessful|rejected|insufficient)/.test(low) ? 'Ye declined/failed message lagta hai — transaction save mat karo.'
+    : /(will be debited|scheduled for|auto.?debit.*on)/.test(low) ? 'Ye future/scheduled debit reminder hai — abhi transaction nahi hai.' : '';
   const isPaymentReceived = /(payment\s+(?:of\s+)?(?:rs\.?|inr|₹)?\s*[0-9,]*\s*(?:has\s+been\s+)?received|received\s+(?:rs\.?|inr|₹)?\s*[0-9,]+\s*(?:towards|against|for)\s+(?:your\s+)?(?:credit\s+)?card|payment\s+credited\s+to\s+(?:your\s+)?(?:credit\s+)?card)/.test(low);
-  const isStatement = /(statement.*(generated|ready|available)|total amount due|minimum amount due|payment due date|bill.*generated|e-statement)/.test(low)
-    && !/(debited|credited|spent|payment received|paid successfully)/.test(low);
-  const isDebitStrong = /(debited\s+by|is\s+debited|spent\s+on|a\/c.*debited|paid\s+to|trf\s+to|withdrawn|purchase\s+of)/.test(low);
+  /* Statement pehle: "last payment received" wala statement payment nahi banega */
+  const isStatement = /(statement.*(generated|ready|available)|total amount due|minimum amount due|payment due date|bill.*generated|e-statement|statement balance)/.test(low)
+    && !/(spent on|debited by|is debited)/.test(low);
+  const isDebitStrong = /(debited\s+by|debited\s+from|is\s+debited|spent\s+on|a\/c.*debited|paid\s+to|paid\s+rs|paid\s+inr|trf\s+to|withdrawn|purchase\s+of|bill payment successful|payment made|payment successful)/.test(low);
   const isCreditStrong = isPaymentReceived || /(credited\s+to\s+your|credited\s+by|has\s+been\s+credited|received\s+(?:rs|inr|₹)|refund\s+of|cashback\s+of|salary\s+credited|deposited\s+to)/.test(low);
   const isCredit = isDebitStrong && !isCreditStrong ? false : (isCreditStrong || (/(credited|received|refund|cashback|salary|deposited)/.test(low) && !/(debited|spent|paid|trf to)/.test(low)));
 
@@ -1860,7 +1907,7 @@ function parseSmsText(text) {
       if (!/(minimum|min\.?)\s*$/.test(before)) { amountDueMatch = m; break; }
     }
   }
-  const verbMatch = text.match(new RegExp('(?:debited\\s+by|credited\\s+by|credited\\s+with|spent\\s+of|paid\\s+of|received\\s+of|payment\\s+of|refund\\s+of|transferred\\s+of|of)\\s*(?:rs\\.?|inr|₹)?\\s*' + amtRe, 'i'))
+  const verbMatch = text.match(new RegExp('(?:debited\\s+by|credited\\s+by|credited\\s+with|spent\\s+of|paid\\s+of|received\\s+of|payment\\s+of|refund\\s+of|transferred\\s+of)\\s*(?:rs\\.?|inr|₹)?\\s*' + amtRe, 'i'))
     || text.match(new RegExp('(?:debited|credited|spent|paid|received|withdrawn)\\D{0,15}?(?:rs\\.?|inr|₹)\\s*' + amtRe, 'i'));
   let genericMatch = null;
   {
@@ -1872,8 +1919,10 @@ function parseSmsText(text) {
       genericMatch = m; break;
     }
   }
-  const amtMatch = totalDueMatch || amountDueMatch || verbMatch || genericMatch;
-  const amount = amtMatch ? parseAmount(amtMatch[1]) : '';
+  const amtMatch = isStatement ? (totalDueMatch || amountDueMatch || verbMatch || genericMatch) : (verbMatch || genericMatch);
+  let amount = amtMatch ? parseAmount(amtMatch[1]) : '';
+  const lakhMatch = text.match(/([0-9]+(?:\.[0-9]+)?)\s*(lakh|lac|crore)\b/i);
+  if (lakhMatch && (!amount || amount < 100)) amount = parseFloat(lakhMatch[1]) * (/crore/i.test(lakhMatch[2]) ? 10000000 : 100000);
 
   const rules = [
     { id: 'axis_flipkart', keys: ['axis flipkart', 'flipkart credit card', 'flipkart axis'] },
@@ -1890,27 +1939,41 @@ function parseSmsText(text) {
     { id: 'dbs_bank', keys: ['dbs bank', 'digibank', 'dbs'] },
     { id: 'sbi_bank', keys: ['state bank', 'sbi', 'upi user'] }
   ];
-  let accountId = state.banks[0] ? state.banks[0].id : 'unknown_account';
+  let accountId = '';
   for (const r of rules) { if (r.keys.some(k => low.includes(k))) { accountId = r.id; break; } }
   const cardRule = rules.find(r => state.cards.some(c => c.id === r.id) && r.keys.some(k => low.includes(k)));
-  const bankRule = rules.find(r => state.banks.some(b => b.id === r.id) && r.keys.some(k => low.includes(k)));
+  /* Source bank: card ka naam hata ke dekho, warna "Kotak se IDFC SWYP payment" me IDFC bank galat pakdega */
+  let lowNoCard = low;
+  if (cardRule) cardRule.keys.forEach(k => { lowNoCard = lowNoCard.split(k).join(' '); });
+  const srcMatch = lowNoCard.match(/debited from[^.]{0,40}/);
+  const bankSearchText = srcMatch ? srcMatch[0] : lowNoCard;
+  const bankRule = rules.find(r => state.banks.some(b => b.id === r.id) && r.keys.some(k => bankSearchText.includes(k)))
+    || (srcMatch ? null : rules.find(r => state.banks.some(b => b.id === r.id) && r.keys.some(k => lowNoCard.includes(k))));
   /* Card bill payment link SIRF bank-debit message par, aur bank pehchana ho tabhi.
      "Payment received" card par credit hai — bank guess karke debit nahi karna. */
   let payTarget = '';
-  const mentionsCardPayment = /(credit card payment|card payment|payment.*towards|towards.*credit card|bill payment|paid.*credit card|debited.*credit card)/.test(low);
-  if (cardRule && mentionsCardPayment && !isStatement && !isPaymentReceived && isDebitStrong && bankRule) {
+  const mentionsCardPayment = /(credit card payment|card payment|payment.*towards|towards.*credit card|bill payment|paid.*credit card|paid.*towards|debited.*credit card|payment successful|payment made)/.test(low);
+  let needsReview = '';
+  if (cardRule && mentionsCardPayment && !isStatement && !isPaymentReceived && isDebitStrong) {
     payTarget = `card_bill:${cardRule.id}`;
-    accountId = bankRule.id;
+    if (bankRule) accountId = bankRule.id;
+    else { accountId = ''; needsReview = 'Card payment hai par source bank pehchana nahi gaya — bank select karke save karo, card se debit nahi hoga.'; }
   } else if (cardRule && isPaymentReceived && !isStatement) {
     accountId = cardRule.id;
   }
+  /* Removed card/bank parse ho to orphan save nahi — manual select */
+  if (accountId && !state.banks.some(b => b.id === accountId) && !state.cards.some(c => c.id === accountId) && accountId !== 'slice_loan') {
+    needsReview = needsReview || 'Ye account app me nahi hai (removed?) — sahi account select karo.';
+    accountId = '';
+  }
+  if (!accountId && !needsReview) needsReview = 'Account pehchana nahi gaya — sahi bank/card select karke save karo.';
 
   let category = 'Other';
   if (/swiggy|zomato|blinkit|zepto|starbucks|cafe|restaurant/.test(low)) category = 'Food & Dining';
-  else if (/amazon|flipkart|myntra|ajio|shopping/.test(low)) category = 'Shopping';
+  else if (/amazon|myntra|ajio|shopping/.test(low) || (/flipkart/.test(low) && !/axis flipkart|flipkart credit card|flipkart axis/.test(low))) category = 'Shopping';
   else if (/uber|ola|petrol|fuel|metro|irctc/.test(low)) category = 'Travel & Fuel';
-  else if (/jio|airtel|electricity|bill|recharge|fiber/.test(low)) category = 'Bills & Recharge';
   else if (/emi|loan|slice/.test(low)) category = 'EMI & Loan';
+  else if (/jio|airtel|electricity|bill|recharge|fiber/.test(low)) category = 'Bills & Recharge';
   else if (/salary/.test(low)) category = 'Salary / Income';
   else if (/refund|cashback/.test(low)) category = 'Cashback / Refund';
   else if (/upi|trf|neft|imps/.test(low)) category = 'Transfer / UPI';
@@ -1921,7 +1984,7 @@ function parseSmsText(text) {
   if (payTarget) merchant = `${getAccountInfo(cardRule.id).name} Bill Payment`;
   else if (isPaymentReceived && cardRule) merchant = `${getAccountInfo(cardRule.id).name} Payment Received`;
   let date = localDateStr();
-  const dmy = text.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  const dmy = text.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/) || text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/) && (() => { const m = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/); return m ? [m[0], m[3], m[2], m[1]] : null; })();
   const dMonY = text.match(/(\d{1,2})[-\s](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]+(\d{4})/i);
   if (dmy) {
     const d = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
@@ -1931,7 +1994,7 @@ function parseSmsText(text) {
     const d = new Date(Number(dMonY[3]), months[dMonY[2].slice(0,3).toLowerCase()], Number(dMonY[1]));
     if (d.getDate() === Number(dMonY[1])) date = localDateStr(d);
   }
-  return { type: isStatement ? 'debit' : (isCredit ? 'credit' : 'debit'), amount, accountId, category: isStatement ? 'Bills & Recharge' : category, merchant, date, payTarget, isStatement, isPaymentReceived };
+  return { type: isStatement ? 'debit' : (isCredit ? 'credit' : 'debit'), amount, accountId, category: isStatement ? 'Bills & Recharge' : category, merchant, date, payTarget, isStatement, isPaymentReceived, blockedReason, needsReview };
 }
 
 /* ---------------- Payment History & Car Loan ---------------- */
@@ -1956,8 +2019,8 @@ function getHistoryList() {
 function renderHistory() {
   const el = document.getElementById('histList'); if (!el) return;
   const all = [...state.transactions];
-  const cr = all.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
-  const db = all.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
+  const cr = all.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
+  const db = all.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   document.getElementById('histTotalCredit').textContent = formatINR(cr.reduce((s, t) => s + parseAmount(t.amount), 0));
   document.getElementById('histTotalDebit').textContent = formatINR(db.reduce((s, t) => s + parseAmount(t.amount), 0));
   const hp = state.histPeriod;
@@ -1976,7 +2039,10 @@ function renderHistory() {
     if (hp) chip.querySelector('[data-chip-label]').textContent = hp.kind==='emiPaid' ? `${hp.label} • EMI Paid • ${formatINR(list.reduce((sum, t) => sum + parseAmount(t.amount), 0))}` : `${hp.label} • ${state.histType === 'all' ? 'Credit + Debit' : state.histType === 'credit' ? 'Sirf Credit' : 'Sirf Debit'} • ${formatINR(list.reduce((sum, t) => sum + parseAmount(t.amount), 0))}`;
   }
   document.getElementById('histCount').textContent = hp ? `${list.length} transactions • ${hp.label}` : `${list.length} transactions (saari ek saath)`;
-  el.innerHTML = list.length ? list.map(txRowHtml).join('') : '<p class="py-8 text-center text-sm text-slate-500">Is filter me koi transaction nahi hai.</p>';
+  const showN = state.histShowAll ? list.length : Math.min(100, list.length);
+  el.innerHTML = list.length ? list.slice(0, showN).map(txRowHtml).join('') + (list.length > showN ? `<button type="button" id="histMoreBtn" class="w-full py-3 text-xs font-bold text-indigo-600">Aur dikhao (${list.length - showN} baki)</button>` : '') : '<p class="py-8 text-center text-sm text-slate-500">Is filter me koi transaction nahi hai.</p>';
+  const moreBtn = document.getElementById('histMoreBtn');
+  if (moreBtn) moreBtn.addEventListener('click', () => { state.histShowAll = true; renderHistory(); });
 }
 function parseDMY(s) {
   const str = String(s || '').trim();
@@ -2003,8 +2069,10 @@ function carEmiDue(e, emiAmount) {
 }
 /* Pure Car Loan hisab — sync data (emis) ho to usi se, warna summary values (labelled). */
 function computeCarLoan(cl, now = new Date()) {
+  const hasData = !!(cl && typeof cl === 'object' && (Array.isArray(cl.emis) && cl.emis.length || cl.paidCount != null || cl.totalPaid != null || cl.payers));
   cl = cl || {};
-  const emis = Array.isArray(cl.emis) ? cl.emis : [];
+  const emis = (Array.isArray(cl.emis) ? cl.emis.filter(e => e && typeof e === 'object') : [])
+    .slice().sort((a, b) => String(parseDMY(a.emiDate) ? localDateStr(parseDMY(a.emiDate)) : '9999').localeCompare(String(parseDMY(b.emiDate) ? localDateStr(parseDMY(b.emiDate)) : '9999')));
   const hasSync = emis.length > 0;
   const totalEmi = Number(cl.totalEmi) || emis.length || 60;
   const emiAmount = parseAmount(cl.emiAmount) || 12527;
@@ -2012,9 +2080,9 @@ function computeCarLoan(cl, now = new Date()) {
   const paidEmis = emis.filter(e => parseAmount(e.payAmount) > 0);
   /* Partial payment full paid nahi hai */
   const fullPaid = emis.filter(e => parseAmount(e.payAmount) >= carEmiDue(e, emiAmount) - 0.5 && carEmiDue(e, emiAmount) > 0);
-  const paidCount = hasSync ? fullPaid.length : (cl.paidCount != null ? Number(cl.paidCount) || 0 : 33);
+  const paidCount = hasSync ? Math.min(totalEmi, fullPaid.length) : (cl.paidCount != null ? Number(cl.paidCount) || 0 : 0);
   const leftCount = Math.max(0, totalEmi - paidCount);
-  const totalPaid = hasSync ? emis.reduce((s, e) => s + parseAmount(e.payAmount), 0)
+  const totalPaid = hasSync ? emis.filter(e => { const d = parseDMY(e.payDate); return !d || d <= today; }).reduce((s, e) => s + parseAmount(e.payAmount), 0)
     : (cl.totalPaid != null ? parseAmount(cl.totalPaid) : paidEmis.reduce((s, e) => s + parseAmount(e.payAmount), 0));
   /* Unpaid: saari bachi EMI (partial ka bacha hissa + future). Sheet me kam rows ho
      to bachi hui EMI count x EMI amount jud jata hai. */
@@ -2026,7 +2094,7 @@ function computeCarLoan(cl, now = new Date()) {
     unpaid = leftCount * emiAmount;
   }
   const next = hasSync ? emis.find(e => parseAmount(e.payAmount) < carEmiDue(e, emiAmount) - 0.5) : null;
-  const closed = leftCount === 0 || (hasSync && !next && emis.length >= totalEmi);
+  const closed = hasData && leftCount === 0 && unpaid <= 0.5;
   let nextDate = null, overdueDays = 0, overdueCharge = 0, currentDue = 0, partialPaid = 0;
   if (!closed) {
     if (next) {
@@ -2036,7 +2104,7 @@ function computeCarLoan(cl, now = new Date()) {
     } else if (!hasSync) {
       /* Summary mode: mahine ki 2 tarikh wali agli EMI (purana behaviour, labelled summary) */
       nextDate = new Date(today.getFullYear(), today.getMonth(), 2);
-      if (nextDate <= today) nextDate = new Date(today.getFullYear(), today.getMonth() + 1, 2);
+      if (nextDate < today && paidCount > 0 && cl.nextDuePassed) nextDate = new Date(today.getFullYear(), today.getMonth() + 1, 2);
       currentDue = emiAmount;
     }
     if (nextDate && nextDate < today) {
@@ -2048,11 +2116,14 @@ function computeCarLoan(cl, now = new Date()) {
   const difference = hasSync
     ? emis.reduce((s, e) => {
         const d = parseDMY(e.emiDate);
-        if (!d || d > today) return s;
-        return s + Math.max(0, carEmiDue(e, emiAmount) - parseAmount(e.payAmount));
+        if (!d || d >= today) return s;
+        const pd = parseDMY(e.payDate);
+        const paidAmt = (pd && pd > today) ? 0 : parseAmount(e.payAmount);
+        return s + Math.max(0, carEmiDue(e, emiAmount) - paidAmt);
       }, 0)
     : (cl.difference != null ? parseAmount(cl.difference) : null);
-  return { emis, hasSync, totalEmi, emiAmount, paidEmis, paidCount, leftCount, totalPaid, unpaid,
+  if (hasSync && !closed && difference > 0) currentDue = Math.max(currentDue, difference);
+  return { emis, hasSync, hasData, totalEmi, emiAmount, paidEmis, paidCount, leftCount, totalPaid, unpaid,
     next, nextDate, closed, overdueDays, overdueCharge, currentDue, partialPaid, difference, today };
 }
 function carLoanMonthKeyOf(e) {
@@ -2079,26 +2150,35 @@ function renderCarLoan() {
   const wrap = document.getElementById('carLoanWrap'); if (!wrap) return;
   const cl = state.carLoan || {};
   const c = computeCarLoan(cl);
+  if (!c.hasData) {
+    wrap.innerHTML = '<div class="bg-white rounded-3xl p-6 card-shadow text-center space-y-2"><h2 class="text-base font-extrabold text-slate-900">Car Loan</h2><p class="text-xs text-slate-600">Sheet se Car Loan data sync hone ke baad yahan current EMI, total paid/unpaid, payer cards aur month-wise history dikhegi. Abhi koi number invent nahi kiya gaya hai.</p></div>';
+    return;
+  }
   const { emis, hasSync, totalEmi, emiAmount, paidEmis, paidCount, leftCount, totalPaid, unpaid,
     nextDate, closed, overdueDays, overdueCharge, currentDue, partialPaid, difference } = c;
   const nextLabel = closed ? 'Loan closed — sab EMI paid'
     : nextDate ? nextDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
     : 'Due date sync me nahi mili';
-  const payers = cl.payers || { Papa: 264027, Pardeep: 75162, Deepak: 89054 };
-  const last6 = [...paidEmis].slice(-6).reverse();
+  const payers = hasSync ? emis.reduce((acc, e) => { const n = String(e.payBy || '').trim(); if (n) acc[n] = (acc[n] || 0) + parseAmount(e.payAmount); return acc; }, {})
+    : (cl.payers || {});
+  const payerNames = [...new Set(['Pardeep', 'Papa', 'Deepak', ...Object.keys(payers)])].filter(n => payers[n] != null || ['Pardeep','Papa','Deepak'].includes(n));
+  const last6 = [...paidEmis].filter(e => { const d = parseDMY(e.payDate); return !d || d <= c.today; })
+    .sort((a, b) => String(parseDMY(b.payDate) ? localDateStr(parseDMY(b.payDate)) : '').localeCompare(String(parseDMY(a.payDate) ? localDateStr(parseDMY(a.payDate)) : ''))).slice(0, 6);
   const sourceNote = hasSync ? 'Sheet sync data se hisab' : 'Summary values — Sheet sync baki hai';
 
   /* Month picker options: emis ke payDate/emiDate months, latest pehle */
   const monthKeys = [...new Set(emis.map(carLoanMonthKeyOf).filter(Boolean))].sort().reverse();
   if (!state.carLoanMonth || (monthKeys.length && !monthKeys.includes(state.carLoanMonth))) {
-    state.carLoanMonth = monthKeys[0] || getCurrentMonthKey();
+    const curMk = getCurrentMonthKey();
+    const paidMonths = monthKeys.filter(mk => mk <= curMk);
+    state.carLoanMonth = monthKeys.includes(curMk) ? curMk : (paidMonths[0] || monthKeys[monthKeys.length - 1] || curMk);
   }
   const selMonth = state.carLoanMonth;
   const monthLabel = getMonthDisplayLabel(selMonth);
   const m = computeCarLoanMonth(cl, selMonth);
   const monthOptions = (monthKeys.length ? monthKeys : [selMonth])
     .map(mk => `<option value="${mk}" ${mk === selMonth ? 'selected' : ''}>${getMonthDisplayLabel(mk)}</option>`).join('');
-  const payerRows = Object.entries(m.byPayer).sort((a, b) => b[1] - a[1]);
+  const payerRows = Object.entries(m.byPayer).filter(([, amt]) => amt > 0).sort((a, b) => b[1] - a[1]);
   const monthHtml = `
     <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2173,15 +2253,15 @@ function renderCarLoan() {
       </div>
     </div>
     ${monthHtml}
-    <div class="grid grid-cols-3 gap-3">
-      ${['Pardeep', 'Papa', 'Deepak'].map(n => `<div class="bg-white rounded-2xl p-4 card-shadow text-center"><p class="text-[11px] font-semibold text-slate-600">${n}</p><p class="text-lg font-extrabold text-slate-900 mt-1">${formatINR(payers[n] || 0)}</p><p class="text-[10px] text-slate-500">total diya${hasSync ? '' : ' (summary)'}</p></div>`).join('')}
+    <div class="grid grid-cols-3 gap-3" style="grid-template-columns:repeat(${Math.max(1, Math.min(3, payerNames.length))},minmax(0,1fr))">
+      ${payerNames.map(n => `<div class="bg-white rounded-2xl p-4 card-shadow text-center"><p class="text-[11px] font-semibold text-slate-600">${n}</p><p class="text-lg font-extrabold text-slate-900 mt-1">${formatINR(payers[n] || 0)}</p><p class="text-[10px] text-slate-500">total diya${hasSync ? '' : ' (summary)'}</p></div>`).join('')}
     </div>
     <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow">
       <h3 class="text-sm font-bold text-slate-900 mb-1">Payment History — Last 6 EMI</h3>
       <p class="text-[11px] text-slate-600 mb-2">Pay Date • Pay By • Pay Amount</p>
       ${last6.length ? `<div class="divide-y divide-slate-100">${last6.map(e => { const due = carEmiDue(e, emiAmount), pay = parseAmount(e.payAmount); return `<div class="py-2.5 flex justify-between gap-2 text-xs">
         <div><p class="font-bold text-slate-900">${escapeHtml(e.installment || '')} EMI${pay < due - 0.5 ? ' <span class="text-amber-700">(Partial)</span>' : ''}</p><p class="text-[10px] text-slate-600">EMI ${escapeHtml(e.emiDate || '')} • Pay ${escapeHtml(e.payDate || '-')} • By ${escapeHtml(e.payBy || '-')}</p></div>
-        <div class="text-right"><p class="font-bold text-emerald-700">${formatINR(pay)}</p><p class="text-[10px] text-slate-500">Total ${formatINR(due)}${Number(e.bounce || 0) + Number(e.ecs || 0) > 0 ? ` • Charges ${formatINR(Number(e.bounce || 0) + Number(e.ecs || 0))}` : ''}</p></div></div>`; }).join('')}</div>`
+        <div class="text-right"><p class="font-bold text-emerald-700">${formatINR(pay)}</p><p class="text-[10px] text-slate-500">Total ${formatINR(due)}</p></div></div>`; }).join('')}</div>`
       : '<p class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">Sheet se Car Loan data sync hone ke baad last 6 EMI yahan dikhengi. Apps Script update + redeploy baki hai — tab tak upar wala summary sheet ke hisab se hai, koi data delete nahi hua.</p>'}
     </div>`;
   const monthSel = document.getElementById('carLoanMonthSelect');
@@ -2490,12 +2570,19 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('txList').addEventListener('click', e => {
     const b = e.target.closest('[data-del-tx]'); if (!b) return;
     const target = state.transactions.find(t => t.id === b.dataset.delTx);
-    const balChanged = target ? applyTxToBalances(target, -1) : false;
-    state.transactions = state.transactions.filter(t => t.id !== b.dataset.delTx);
+    if (!target) return;
+    if (!window.confirm(`Ye entry delete kar du? ${target.merchant || ''} ${formatINR(target.amount)} — balance bhi wapas ho jayega.`)) return;
+    const balChanged = applyTxToBalances(target, -1);
+    /* Linked Auto credit/debit pair saath delete — aadha pair nahi bachega */
+    const pair = state.transactions.filter(t => t.id !== target.id && txDateKey(t.date) === txDateKey(target.date) && Math.abs(parseAmount(t.amount) - parseAmount(target.amount)) < 0.01 &&
+      ((isInternalPayDebit(target) && isAutoLinkedCredit(t)) || (isAutoLinkedCredit(target) && isInternalPayDebit(t))));
+    pair.forEach(t => { if (isInternalPayDebit(t)) applyTxToBalances(t, -1); deleteTxFromSheet(t); });
+    const removeIds = new Set([target.id, ...pair.map(t => t.id)]);
+    state.transactions = state.transactions.filter(t => !removeIds.has(t.id));
     saveState(); renderOverview(); renderAccounts(); renderLoans();
     deleteTxFromSheet(target);
     if (balChanged) pushStateToSheet();
-    showToast(balChanged ? 'Deleted & balance/limit restored!' : 'Deleted & synced to Sheet!');
+    showToast(balChanged ? 'Deleted & balance/limit restored!' : 'Deleted — Sheet ko bhej diya.');
   });
 
   function openEditBankModal(id) {
@@ -2599,14 +2686,15 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!c) {
         const nm = document.getElementById('eaName').value.trim();
         if (!nm) { showToast('Card ka naam dalo.'); return; }
+        if (state.cards.some(x => x.name.toLowerCase() === nm.toLowerCase())) { showToast('Is naam ka card pehle se hai.'); return; }
         c = { id: 'card_' + Date.now(), name: nm, color: '#4f46e5', limit: 0, outstanding: 0, dueDate: '', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 };
         state.cards.push(c);
       }
       if (c) {
         const newLim = parseFloat(document.getElementById('eaLimit').value) || 0;
         if (isAxisShared(c)) state.cards.forEach(x => { if (isAxisShared(x)) x.limit = newLim; });
-        else c.limit = newLim;
-        c.outstanding = parseFloat(document.getElementById('eaOutstanding').value) || 0;
+        else c.limit = Math.max(0, newLim);
+        c.outstanding = Math.max(0, parseFloat(document.getElementById('eaOutstanding').value) || 0);
         c.dueDate = document.getElementById('eaDueDate').value.trim();
         c.statementDay = Math.min(31, Math.max(0, parseInt(document.getElementById('eaStatementDay').value,10)||0));
         c.emiRateAnnual = parseFloat(document.getElementById('eaEmiRate').value) || getCardRule(c.id).emiRateAnnual;
@@ -2690,10 +2778,12 @@ document.addEventListener('DOMContentLoaded', () => {
       loanModal.classList.remove('hidden'); loanModal.classList.add('flex');
     } else if (dl) {
       const removedId = dl.dataset.delLoan;
+      const loanObj = state.loans.find(x => x.id === removedId);
+      if (!window.confirm(`${loanObj ? loanObj.name : 'Loan'} delete kar du? Transactions delete nahi honge.`)) return;
       state.loans = state.loans.filter(x => x.id !== removedId);
       saveState(); renderLoans(); renderOverview();
       deleteLoanFromSheet(removedId);
-      showToast('Loan deleted from Sheet.');
+      showToast('Loan deleted — Sheet ko bhej diya.');
     }
   });
 
@@ -2709,8 +2799,12 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('mType').addEventListener('change', togglePayTargetVisibility);
   document.getElementById('mAccount').addEventListener('change', togglePayTargetVisibility);
   document.getElementById('closeAddModalBtn').addEventListener('click', () => { addModal.classList.add('hidden'); addModal.classList.remove('flex'); });
+  const isDuplicateTx = tx => state.transactions.some(t => txDateKey(t.date) === txDateKey(tx.date) && normTxType(t.type) === normTxType(tx.type) &&
+    Math.abs(parseAmount(t.amount) - parseAmount(tx.amount)) < 0.01 && t.accountId === tx.accountId &&
+    String(t.merchant || '').toLowerCase() === String(tx.merchant || '').toLowerCase() && String(t.payTarget || '') === String(tx.payTarget || ''));
   document.getElementById('modalForm').addEventListener('submit', e => {
     e.preventDefault();
+    if (!(parseFloat(document.getElementById('mAmount').value) > 0)) { showToast('Amount 0 se zyada dalo.'); return; }
     const payTarget = document.getElementById('mType').value === 'debit'
       ? ((document.getElementById('mPayTarget') && document.getElementById('mPayTarget').value) || '') : '';
     const newTx = {
@@ -2724,6 +2818,7 @@ document.addEventListener('DOMContentLoaded', () => {
       payTarget: payTarget || undefined,
       source: 'Manual'
     };
+    if (isDuplicateTx(newTx) && !window.confirm('Bilkul same entry pehle se hai — phir bhi add karu?')) return;
     const balChanged = applyTxToBalances(newTx, 1);
     state.transactions.unshift(newTx);
     let linkedCreditTx = null;
@@ -2772,19 +2867,30 @@ document.addEventListener('DOMContentLoaded', () => {
     const ps = document.getElementById('pPayTarget'); if (ps) ps.value = p.payTarget || '';
     const warn = document.getElementById('parseWarn');
     if (warn) {
-      warn.classList.toggle('hidden', !p.isStatement);
-      if (p.isStatement) warn.textContent = 'Ye credit card STATEMENT hai, payment nahi. iOS shortcut se statement aane par entry mat banao — amount sirf bill due hai. Save tabhi karo jab bill pay karo.';
+      const msg = p.blockedReason || (p.isStatement ? 'Ye credit card STATEMENT hai, payment nahi. iOS shortcut se statement aane par entry mat banao — amount sirf bill due hai. Save tabhi karo jab bill pay karo.' : p.needsReview || '');
+      warn.classList.toggle('hidden', !msg);
+      warn.textContent = msg;
     }
-    showToast(p.isStatement ? 'Statement mila — payment entry nahi hai!' : (p.payTarget ? 'Card payment mila — bank debit + card due link ho gaya.' : 'Parsed! Check & Save.'));
+    showToast(p.blockedReason || (p.isStatement ? 'Statement mila — payment entry nahi hai!' : (p.payTarget ? 'Card payment mila — bank debit + card due link ho gaya.' : 'Parsed! Check & Save.')));
   });
+  ['pAccount', 'pType'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('change', () => {
+    const isBankDebit = document.getElementById('pType').value === 'debit' && state.banks.some(b => b.id === document.getElementById('pAccount').value);
+    const pw = document.getElementById('pPayTargetWrap'); if (pw) pw.classList.toggle('hidden', !isBankDebit);
+    if (!isBankDebit) { const ps = document.getElementById('pPayTarget'); if (ps) ps.value = ''; }
+  }); });
   document.getElementById('clearSmsBtn').addEventListener('click', () => { document.getElementById('smsInput').value = ''; state.lastParseIsStatement = false; });
-  document.getElementById('smsInput').addEventListener('input', () => { state.lastParseIsStatement = false; });
+  document.getElementById('smsInput').addEventListener('input', () => { /* statement guard submit par re-check hota hai */ });
   document.getElementById('parsedForm').addEventListener('submit', e => {
     e.preventDefault();
-    if (state.lastParseIsStatement) {
+    const smsNow = document.getElementById('smsInput').value.trim();
+    const recheck = smsNow ? parseSmsText(smsNow) : null;
+    if (state.lastParseIsStatement || (recheck && recheck.isStatement)) {
       showToast('Ye STATEMENT hai, payment nahi — entry save nahi hogi. Bill pay karne par debit SMS parse karo.');
       return;
     }
+    if (recheck && recheck.blockedReason) { showToast(recheck.blockedReason); return; }
+    if (!(parseFloat(document.getElementById('pAmount').value) > 0)) { showToast('Amount 0 se zyada dalo.'); return; }
+    if (!document.getElementById('pAccount').value) { showToast('Pehle sahi bank/card select karo.'); return; }
     const pType = document.getElementById('pType').value;
     const newTx = {
       id: 'tx_' + Date.now(),
@@ -2797,6 +2903,8 @@ document.addEventListener('DOMContentLoaded', () => {
       payTarget: (pType === 'debit' && document.getElementById('pPayTarget') && document.getElementById('pPayTarget').value) || undefined,
       source: 'SMS'
     };
+    if (newTx.payTarget && !state.banks.some(b => b.id === newTx.accountId)) { showToast('Card payment bank se hona chahiye — source bank select karo.'); return; }
+    if (isDuplicateTx(newTx) && !window.confirm('Bilkul same entry pehle se hai — phir bhi add karu?')) return;
     const balChanged = applyTxToBalances(newTx, 1);
     state.transactions.unshift(newTx);
     let linked = null;
@@ -2830,6 +2938,16 @@ document.addEventListener('DOMContentLoaded', () => {
     try { localStorage.setItem('mymoney_theme_v1', dark ? 'dark' : 'light'); } catch (e) {}
     paintThemeBtn();
   });
+  window.addEventListener('hashchange', () => switchTab((window.location.hash || '').replace('#', '')));
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    document.querySelectorAll('.fixed.inset-0.flex').forEach(m => { m.classList.add('hidden'); m.classList.remove('flex'); });
+    document.body.style.overflow = '';
+  });
+  document.querySelectorAll('.fixed.inset-0').forEach(m => {
+    m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true');
+    m.addEventListener('click', e => { if (e.target === m) { m.classList.add('hidden'); m.classList.remove('flex'); document.body.style.overflow = ''; } });
+  });
   paintThemeBtn();
 
   // Due alerts banner click -> sahi tab
@@ -2844,7 +2962,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (histCsvBtn) histCsvBtn.addEventListener('click', () => {
     const rows = [['Date', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source']];
     getHistoryList().forEach(t => rows.push([t.date, normTxType(t.type), t.amount, getAccountInfo(t.accountId).name, t.merchant, t.category, t.source || 'Manual']));
-    downloadFile(rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_payment_history.csv', 'text/csv');
+    downloadFile(rows.map(r => r.map(v => `"${String(v ?? '').replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_payment_history.csv', 'text/csv');
     showToast(`History CSV download ho gaya (${rows.length - 1} rows).`);
   });
 
@@ -2852,7 +2970,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('exportCsvBtn').addEventListener('click', () => {
     const rows = [['Date', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source']];
     state.transactions.forEach(t => rows.push([t.date, t.type, t.amount, getAccountInfo(t.accountId).name, t.merchant, t.category, t.source || 'Manual']));
-    downloadFile(rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_expenses.csv', 'text/csv');
+    downloadFile(rows.map(r => r.map(v => `"${String(v ?? '').replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_expenses.csv', 'text/csv');
   });
   document.getElementById('exportJsonBtn').addEventListener('click', () => {
     downloadFile(JSON.stringify({ sliceLimit: state.sliceLimit, banks: state.banks, cards: state.cards, loans: state.loans, transactions: state.transactions, carLoan: state.carLoan }, null, 2), 'mymoney_backup.json', 'application/json');
@@ -2862,16 +2980,18 @@ document.addEventListener('DOMContentLoaded', () => {
     const r = new FileReader();
     r.onload = ev => {
       try {
-        const d = JSON.parse(ev.target.result);
-        if (!d || typeof d !== 'object') throw new Error('bad backup');
-        if (Array.isArray(d.banks)) state.banks = d.banks;
-        if (Array.isArray(d.cards)) state.cards = d.cards;
-        if (Array.isArray(d.loans)) state.loans = d.loans;
-        if (Number(d.sliceLimit) > 0) state.sliceLimit = Number(d.sliceLimit);
-        if (Array.isArray(d.transactions)) state.transactions = d.transactions;
-        if (d.carLoan) state.carLoan = d.carLoan;
+        const rawD = JSON.parse(ev.target.result);
+        const d = normalizeStateData(rawD);
+        if (!d || (!d.banks && !d.cards && !d.loans && !d.transactions)) throw new Error('bad backup');
+        if (!window.confirm('Backup import karne se current data replace ho jayega. Pakka import karu?')) return;
+        if (d.banks) state.banks = d.banks;
+        if (d.cards) state.cards = d.cards;
+        if (d.loans) state.loans = d.loans;
+        if (Number(rawD.sliceLimit) > 0) state.sliceLimit = Number(rawD.sliceLimit);
+        if (d.transactions) state.transactions = d.transactions;
+        if (d.carLoan !== undefined) state.carLoan = d.carLoan;
         saveState(); populateDropdowns(); renderOverview(); renderAccounts(); renderLoans(); renderHistory(); renderCarLoan(); pushStateToSheet();
-        showToast('Backup restored & synced!');
+        showToast('Backup restored — Sheet ko bhej diya, Sync karke confirm kar lo.');
       } catch (err) { showToast('Invalid JSON file'); }
     };
     r.readAsText(f); e.target.value = '';
