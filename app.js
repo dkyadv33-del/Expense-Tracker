@@ -39,14 +39,14 @@ const DEFAULT_BANKS = [
 ];
 
 const DEFAULT_CARDS = [
-  { id: 'axis_flipkart', name: 'Axis Flipkart', color: '#9d174d', limit: 17000, outstanding: 0, dueDate: '12th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'axis_neo', name: 'Axis Neo', color: '#be185d', limit: 17000, outstanding: 0, dueDate: '15th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'axis_amaze', name: 'Axis Amaze', color: '#7e22ce', limit: 17000, outstanding: 0, dueDate: '18th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'onecard', name: 'OneCard', color: '#0f172a', limit: 25000, outstanding: 0, dueDate: '20th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'kotak_ledge', name: 'Kotak Ledge', color: '#b91c1c', limit: 37500, outstanding: 0, dueDate: '22nd', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'idfc_swyp', name: 'IDFC FIRST SWYP', color: '#7f1d1d', limit: 25000, outstanding: 0, dueDate: '25th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'rbl', name: 'RBL', color: '#1e3a8a', limit: 25000, outstanding: 0, dueDate: '5th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'roar', name: 'ROAR', color: '#ea580c', limit: 25000, outstanding: 0, dueDate: '10th', emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 12 }
+  { id: 'axis_flipkart', name: 'Axis Flipkart', color: '#9d174d', limit: 17000, outstanding: 0, dueDate: '12th', statementDay: 22, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'axis_neo', name: 'Axis Neo', color: '#be185d', limit: 17000, outstanding: 0, dueDate: '15th', statementDay: 25, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'axis_amaze', name: 'Axis Amaze', color: '#7e22ce', limit: 17000, outstanding: 0, dueDate: '18th', statementDay: 28, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'onecard', name: 'OneCard', color: '#0f172a', limit: 25000, outstanding: 0, dueDate: '20th', statementDay: 30, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'kotak_ledge', name: 'Kotak Ledge', color: '#b91c1c', limit: 37500, outstanding: 0, dueDate: '22nd', statementDay: 2, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'idfc_swyp', name: 'IDFC FIRST SWYP', color: '#7f1d1d', limit: 25000, outstanding: 0, dueDate: '25th', statementDay: 5, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'rbl', name: 'RBL', color: '#1e3a8a', limit: 25000, outstanding: 0, dueDate: '5th', statementDay: 15, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'roar', name: 'ROAR', color: '#ea580c', limit: 25000, outstanding: 0, dueDate: '10th', statementDay: 20, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 12 }
 ];
 
 const ACCOUNT_NAME_TO_ID = {
@@ -188,6 +188,48 @@ function getDaysUntilDueDay(dueDateStr) {
   };
 }
 
+
+/* Credit card billing cycle (India): statement date par cycle close hota hai,
+   uske baad ka kharcha NEXT cycle me jata hai. Due date statement ke ~18-25 din baad,
+   interest-free period 20-50 din (pichla bill pura bhara ho tabhi). */
+function dayNum(v){const m=String(v||'').match(/\d{1,2}/);const n=m?parseInt(m[0],10):0;return n>=1&&n<=31?n:0;}
+function dateOnDay(y,m,day){return new Date(y,m,Math.min(day,new Date(y,m+1,0).getDate()));}
+function fmtD(d){return d.toLocaleDateString('en-IN',{day:'numeric',month:'short'});}
+function getBillingCycle(card, now=new Date()){
+  const dueDay=dayNum(card.dueDay||card.dueDate)||1;
+  let stmtDay=dayNum(card.statementDay);
+  if(!stmtDay){stmtDay=dueDay-20; if(stmtDay<1)stmtDay+=30;}
+  const today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  let lastStmt=dateOnDay(today.getFullYear(),today.getMonth(),stmtDay);
+  if(lastStmt>today) lastStmt=dateOnDay(today.getFullYear(),today.getMonth()-1,stmtDay);
+  const nextStmt=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()+1,stmtDay);
+  const prevStmt=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()-1,stmtDay);
+  // due date: statement ke baad aane wali dueDay wali date
+  let due=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth(),dueDay);
+  if(due<=lastStmt) due=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()+1,dueDay);
+  const txDate=t=>{const d=new Date(String(t.date||'').slice(0,10)+'T00:00:00');return isNaN(d)?null:d;};
+  const inRange=(t,a,b)=>{const d=txDate(t);return d&&d>a&&d<=b;};
+  const spends=state.transactions.filter(t=>t.accountId===card.id&&t.type==='debit'&&!t.payTarget);
+  const billedSpend=spends.filter(t=>inRange(t,prevStmt,lastStmt)).reduce((x,t)=>x+(Number(t.amount)||0),0);
+  const currentSpend=spends.filter(t=>inRange(t,lastStmt,nextStmt)).reduce((x,t)=>x+(Number(t.amount)||0),0);
+  const paidAfterStmt=state.transactions.filter(t=>{const d=txDate(t);return d&&d>lastStmt&&((t.payTarget==='card_bill:'+card.id)||(t.accountId===card.id&&t.type==='credit'));}).reduce((x,t)=>x+(Number(t.amount)||0),0);
+  const hasTx=billedSpend>0||currentSpend>0;
+  const billedDue=hasTx?Math.max(0,billedSpend-paidAfterStmt):(Number(card.outstanding)||0);
+  return {stmtDay,dueDay,lastStmt,nextStmt,due,billedSpend,currentSpend,paidAfterStmt,billedDue,hasTx,
+    dueInDays:Math.round((due-today)/86400000),
+    cycleLabel:`${fmtD(new Date(lastStmt.getTime()+86400000))} – ${fmtD(nextStmt)}`,
+    billedLabel:`${fmtD(new Date(prevStmt.getTime()+86400000))} – ${fmtD(lastStmt)}`};
+}
+function billingHtml(c){
+  const b=getBillingCycle(c);
+  const dueTxt=b.dueInDays<0?`${Math.abs(b.dueInDays)} din overdue`:b.dueInDays===0?'AAJ due hai':`${b.dueInDays} din me due`;
+  return `<div class="bg-indigo-50/70 border border-indigo-100 rounded-xl px-2.5 py-2 text-[11px] space-y-1">
+    <div class="flex justify-between"><span class="text-indigo-900 font-semibold">🧾 Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
+    <div class="flex justify-between"><span class="text-slate-600">Due ${fmtD(b.due)} • ${dueTxt}</span><span class="text-slate-500">Stmt ${b.stmtDay} tarikh</span></div>
+    <div class="flex justify-between"><span class="text-slate-600">Next cycle (${b.cycleLabel})</span><strong class="text-indigo-700">${formatINR(b.currentSpend)}</strong></div>
+    <p class="text-[10px] text-slate-400">Statement ke baad ka kharcha next bill me aayega.</p></div>`;
+}
+
 function getOverdueInfo(dueDateStr, matchNames) {
   const m = String(dueDateStr || '').match(/\d{1,2}/); if (!m) return null;
   const dueDay = parseInt(m[0], 10); const now = new Date();
@@ -304,7 +346,8 @@ function loadState() {
       if (Array.isArray(p.cards) && p.cards.length) {
         state.cards = p.cards.map(c => ({
           ...c,
-          emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual
+          emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual,
+          statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
         }));
       }
       if (Array.isArray(p.loans)) state.loans = p.loans;
@@ -1234,6 +1277,8 @@ function renderOverviewCards() {
           <span class="text-rose-600 font-medium">Out: ${formatINR(out)}</span>
           ${emiOut > 0 ? `<span class="text-violet-700 font-semibold">EMI: ${formatINR(emiOut)}</span>` : `<span class="text-slate-400">Due: ${escapeHtml(c.dueDate || '-')}</span>`}
         </div>
+        <div class="flex items-center justify-between text-[10px]"><span class="text-rose-600">Billed: ${formatINR(getBillingCycle(c).billedDue)}</span><span class="text-indigo-600">Next: ${formatINR(getBillingCycle(c).currentSpend)}</span>
+        </div>
       </button>`;
   }).join('');
 }
@@ -1306,6 +1351,7 @@ function renderAccounts() {
             <div class="flex justify-between"><span>Est. GST (18%):</span><strong>~${formatINRDec(emiGstEst)}</strong></div>
             <div class="flex justify-between"><span>Tenure:</span><strong>${c.emiRemMonths || 0} / ${c.emiTotalMonths || 0} mo left</strong></div>
           </div>` : ''}
+        ${billingHtml(c)}
         <div>
           <div class="flex justify-between text-[10px] text-slate-500 mb-1"><span>Total Used: ${formatINR(totalUsed)}</span><span>${pct}%</span></div>
           <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${barColor} rounded-full" style="width:${pct}%"></div></div>
@@ -1506,7 +1552,8 @@ async function syncFromGoogleSheet(showMsg = false) {
     if (Array.isArray(data.cards) && data.cards.length) {
       state.cards = data.cards.map(c => ({
         ...c,
-        emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual
+        emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual,
+          statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
       }));
     }
     if (Array.isArray(data.loans)) state.loans = data.loans;
@@ -1970,6 +2017,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('eaLimit').value = card.limit || 0;
     document.getElementById('eaOutstanding').value = card.outstanding || 0;
     document.getElementById('eaDueDate').value = card.dueDate || '';
+    document.getElementById('eaStatementDay').value = card.statementDay || '';
     document.getElementById('eaEmiRate').value = card.emiRateAnnual || getCardRule(card.id).emiRateAnnual;
     document.getElementById('eaEmiOut').value = card.emiOutstanding || 0;
     document.getElementById('eaEmiMonthly').value = card.emiMonthly || 0;
@@ -2002,7 +2050,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const modal = document.getElementById('editAccountModal');
     document.getElementById('eaId').value = ''; document.getElementById('eaGroup').value = 'card';
     document.getElementById('editAccTitle').textContent = 'Add New Credit Card';
-    ['eaName', 'eaDueDate'].forEach(id => document.getElementById(id).value = '');
+    ['eaName', 'eaDueDate', 'eaStatementDay'].forEach(id => document.getElementById(id).value = '');
     ['eaLimit', 'eaOutstanding', 'eaEmiOut', 'eaEmiMonthly', 'eaEmiTotalMonths', 'eaEmiRemMonths'].forEach(id => document.getElementById(id).value = 0);
     document.getElementById('eaEmiRate').value = 16;
     document.getElementById('eaNameWrap').classList.remove('hidden');
@@ -2058,6 +2106,7 @@ document.addEventListener('DOMContentLoaded', () => {
         else c.limit = newLim;
         c.outstanding = parseFloat(document.getElementById('eaOutstanding').value) || 0;
         c.dueDate = document.getElementById('eaDueDate').value.trim();
+        c.statementDay = Math.min(31, Math.max(0, parseInt(document.getElementById('eaStatementDay').value,10)||0));
         c.emiRateAnnual = parseFloat(document.getElementById('eaEmiRate').value) || getCardRule(c.id).emiRateAnnual;
         c.emiOutstanding = parseFloat(document.getElementById('eaEmiOut').value) || 0;
         c.emiMonthly = parseFloat(document.getElementById('eaEmiMonthly').value) || 0;
