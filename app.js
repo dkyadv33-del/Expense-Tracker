@@ -3,6 +3,12 @@ const STORAGE_KEY = 'mymoney_live_v2';
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
+const API_URL_STORAGE = 'mymoney_api_url_v1';
+// Redeploy ke baad naya /exec URL mile to bina code change ke yahan se badal sakte ho:
+// localStorage.setItem('mymoney_api_url_v1', 'https://script.google.com/macros/s/.../exec')
+function getSheetApiUrl() {
+  return (localStorage.getItem(API_URL_STORAGE) || '').trim() || SHEET_API_URL;
+}
 
 function getApiKey(forcePrompt = false) {
   let key = localStorage.getItem(API_KEY_STORAGE) || '';
@@ -1331,7 +1337,7 @@ function renderLoans() {
 async function pushStateToSheet(opts = {}) {
   try {
     showToast('Saving to Google Sheet...');
-    await fetch(SHEET_API_URL, {
+    await fetch(getSheetApiUrl(), {
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1354,7 +1360,7 @@ async function pushStateToSheet(opts = {}) {
 
 async function pushTxToSheet(tx) {
   try {
-    await fetch(SHEET_API_URL, {
+    await fetch(getSheetApiUrl(), {
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1377,7 +1383,7 @@ async function pushTxToSheet(tx) {
 async function deleteTxFromSheet(tx) {
   if (!tx) return;
   try {
-    await fetch(SHEET_API_URL, {
+    await fetch(getSheetApiUrl(), {
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1397,7 +1403,7 @@ async function deleteTxFromSheet(tx) {
 async function deleteLoanFromSheet(loanId) {
   if (!loanId) return;
   try {
-    await fetch(SHEET_API_URL, {
+    await fetch(getSheetApiUrl(), {
       method: 'POST',
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -1420,8 +1426,16 @@ async function syncFromGoogleSheet(showMsg = false) {
       if (showMsg) showToast('Secret key required to sync.');
       return;
     }
-    const res = await fetch(SHEET_API_URL + '?key=' + encodeURIComponent(apiKey) + '&t=' + Date.now());
-    const data = await res.json();
+    const res = await fetch(getSheetApiUrl() + '?key=' + encodeURIComponent(apiKey) + '&t=' + Date.now());
+    const raw = await res.text();
+    let data;
+    try { data = JSON.parse(raw); } catch (e) {
+      // HTML aaya matlab deployment public nahi hai (Access Denied / login page)
+      if (showMsg) showToast(res.status === 403
+        ? 'Sync failed — Apps Script deployment access band hai. Deploy > Anyone karo.'
+        : 'Sync failed — server ne JSON nahi bheja (HTTP ' + res.status + ').');
+      return;
+    }
     if (data && data.error === 'Unauthorized') {
       localStorage.removeItem(API_KEY_STORAGE);
       if (showMsg) showToast('Wrong Secret Key — please try again.');
@@ -1736,7 +1750,7 @@ document.addEventListener('DOMContentLoaded', () => {
     sendDailyBtn.addEventListener('click', async () => {
       try {
         showToast('Sending Daily Report to Dkyadv33@gmail.com...');
-        await fetch(SHEET_API_URL, {
+        await fetch(getSheetApiUrl(), {
           method: 'POST', mode: 'no-cors',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({ key: getApiKey(), action: 'sendDailyReport' })
@@ -1751,7 +1765,7 @@ document.addEventListener('DOMContentLoaded', () => {
     sendMonthlyBtn.addEventListener('click', async () => {
       try {
         showToast('Sending Monthly Report to Dkyadv33@gmail.com...');
-        await fetch(SHEET_API_URL, {
+        await fetch(getSheetApiUrl(), {
           method: 'POST', mode: 'no-cors',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({ key: getApiKey(), action: 'sendMonthlyReport' })
