@@ -85,7 +85,8 @@ let state = {
   transactions: [],
   carLoan: null,
   histSearch: '',
-  histType: 'all'
+  histType: 'all',
+  histPeriod: null
 };
 
 /* ---------------- Calculation Helpers (GST, EMI, MAD, Dates) ---------------- */
@@ -609,6 +610,22 @@ function normalizeMonthKey(dateStr) {
   return '';
 }
 
+function txDateKey(dateStr) {
+  if (!dateStr) return '';
+  const s = String(dateStr).trim();
+  const iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (iso) return `${iso[1]}-${String(iso[2]).padStart(2, '0')}-${String(iso[3]).padStart(2, '0')}`;
+  const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (dmy) return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
+  const dt = new Date(s);
+  return Number.isNaN(dt.getTime()) ? '' : dt.toLocaleDateString('en-CA');
+}
+function openHistoryFiltered(period, type) {
+  state.histPeriod = period;
+  state.histType = type || 'all';
+  const sel = document.getElementById('histType'); if (sel) sel.value = state.histType;
+  switchTab('history');
+}
 function getMonthDisplayLabel(mk) {
   if (!mk || mk === 'all') return 'All Months';
   const [y, mo] = mk.split('-');
@@ -939,18 +956,18 @@ function renderOverview() {
   document.getElementById('kpiBankBalance').textContent = formatINR(totalBankBal);
   document.getElementById('kpiBankMeta').textContent = `${state.banks.length} banks • Tap breakdown`;
   document.getElementById('kpiCredits').textContent = formatINR(allSumCredit);
-  document.getElementById('kpiCreditCount').textContent = `${allCredits.length} credit • ${periodLabel}`;
+  document.getElementById('kpiCreditCount').textContent = `${allCredits.length} credit • ${periodLabel} • Tap: sirf ye`;
   document.getElementById('kpiDebits').textContent = formatINR(allSumDebit);
-  document.getElementById('kpiDebitCount').textContent = `${allDebits.length} debit • ${periodLabel}`;
+  document.getElementById('kpiDebitCount').textContent = `${allDebits.length} debit • ${periodLabel} • Tap: sirf ye`;
   document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut);
   document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)} • Loan ${formatINR(totalLoansOut)}`;
   const todayStr = new Date().toLocaleDateString('en-CA');
-  const todayTxs = state.transactions.filter(t => String(t.date || '').slice(0, 10) === todayStr && !isAutoLinked(t));
+  const todayTxs = state.transactions.filter(t => txDateKey(t.date) === todayStr && !isAutoLinked(t));
   const tCr = todayTxs.filter(t => t.type === 'credit'), tDb = todayTxs.filter(t => t.type === 'debit');
   document.getElementById('kpiTodayCredit').textContent = formatINR(tCr.reduce((s, t) => s + Number(t.amount || 0), 0));
-  document.getElementById('kpiTodayCreditMeta').textContent = `${tCr.length} entry • Aaj`;
+  document.getElementById('kpiTodayCreditMeta').textContent = `${tCr.length} entry • Aaj • Tap: sirf aaj`;
   document.getElementById('kpiTodayDebit').textContent = formatINR(tDb.reduce((s, t) => s + Number(t.amount || 0), 0));
-  document.getElementById('kpiTodayDebitMeta').textContent = `${tDb.length} entry • Aaj`;
+  document.getElementById('kpiTodayDebitMeta').textContent = `${tDb.length} entry • Aaj • Tap: sirf aaj`;
   const loanEmiPaid = allPeriodTxs.filter(t => t.type === 'debit' && (String(t.payTarget || '').startsWith('loan:') || String(t.payTarget || '').startsWith('card_emi:') || /emi paid|loan.*paid/i.test(t.merchant || '')));
   document.getElementById('kpiLoanEmiPaid').textContent = formatINR(loanEmiPaid.reduce((s, t) => s + Number(t.amount || 0), 0));
   document.getElementById('kpiLoanEmiPaidMeta').textContent = `${loanEmiPaid.length} payment • ${periodLabel}`;
@@ -1652,10 +1669,19 @@ function renderHistory() {
   document.getElementById('histTotalCredit').textContent = formatINR(cr.reduce((s, t) => s + Number(t.amount || 0), 0));
   document.getElementById('histTotalDebit').textContent = formatINR(db.reduce((s, t) => s + Number(t.amount || 0), 0));
   const q = state.histSearch.toLowerCase();
-  const list = all.filter(t => (state.histType === 'all' || t.type === state.histType) &&
+  const hp = state.histPeriod;
+  const isAutoLinked = t => t.source === 'Auto' && /bill paid|emi paid/i.test(t.merchant || '');
+  const inPeriod = t => !hp || (hp.kind === 'today' ? txDateKey(t.date) === hp.date : (hp.month === 'all' || normalizeMonthKey(t.date) === hp.month));
+  const list = all.filter(t => inPeriod(t) && (state.histType === 'all' || t.type === state.histType) &&
+    !(hp && t.type === 'credit' && isAutoLinked(t)) &&
     (!q || `${t.merchant} ${t.category} ${getAccountInfo(t.accountId).name}`.toLowerCase().includes(q)));
-  document.getElementById('histCount').textContent = `${list.length} transactions (saari ek saath)`;
-  el.innerHTML = list.length ? list.map(txRowHtml).join('') : '<p class="py-8 text-center text-sm text-slate-400">Koi transaction nahi hai.</p>';
+  const chip = document.getElementById('histFilterChip');
+  if (chip) {
+    chip.classList.toggle('hidden', !hp);
+    if (hp) chip.querySelector('[data-chip-label]').textContent = `${hp.label} • ${state.histType === 'all' ? 'Credit + Debit' : state.histType === 'credit' ? 'Sirf Credit' : 'Sirf Debit'} • ${formatINR(list.reduce((sum, t) => sum + Number(t.amount || 0), 0))}`;
+  }
+  document.getElementById('histCount').textContent = hp ? `${list.length} transactions • ${hp.label}` : `${list.length} transactions (saari ek saath)`;
+  el.innerHTML = list.length ? list.map(txRowHtml).join('') : '<p class="py-8 text-center text-sm text-slate-400">Is filter me koi transaction nahi hai.</p>';
 }
 function parseDMY(s) {
   const m = String(s || '').trim().match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
@@ -1863,9 +1889,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.querySelectorAll('.kpi-card').forEach(btn => btn.addEventListener('click', () => {
     const key = btn.dataset.kpi;
+    if (key === 'credit' || key === 'debit') {
+      const mk = state.monthFilter === 'current' ? getCurrentMonthKey() : state.monthFilter;
+      openHistoryFiltered({ kind: 'month', month: mk, label: mk === 'all' ? 'All Months' : getMonthDisplayLabel(mk) }, key);
+      return;
+    }
     state.activeKpi = state.activeKpi === key ? null : key;
     renderOverview();
   }));
+  document.querySelectorAll('[data-today-filter]').forEach(btn => btn.addEventListener('click', () => {
+    openHistoryFiltered({ kind: 'today', date: new Date().toLocaleDateString('en-CA'), label: 'Aaj' }, btn.dataset.todayFilter);
+  }));
+  const clearHist = document.getElementById('clearHistFilter');
+  if (clearHist) clearHist.addEventListener('click', () => {
+    state.histPeriod = null; state.histType = 'all';
+    document.getElementById('histType').value = 'all';
+    renderHistory();
+  });
 
   document.getElementById('tab-overview').addEventListener('click', e => {
     if (e.target.closest('#closeKpiBreakdownBtn')) {

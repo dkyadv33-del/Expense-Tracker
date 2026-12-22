@@ -133,16 +133,16 @@
 
       <!-- Today + Loan/EMI Paid row -->
       <div class="grid grid-cols-3 gap-3 sm:gap-4">
-        <div class="bg-white rounded-2xl p-3.5 card-shadow">
+        <button type="button" data-today-filter="credit" class="text-left w-full bg-white rounded-2xl p-3.5 card-shadow active:scale-[0.98] transition-transform">
           <p class="text-[11px] font-semibold text-slate-500">Today Credit</p>
           <p id="kpiTodayCredit" class="text-lg sm:text-xl font-extrabold text-emerald-600 mt-0.5">₹0</p>
           <p id="kpiTodayCreditMeta" class="text-[10px] text-slate-500">0 entry</p>
-        </div>
-        <div class="bg-white rounded-2xl p-3.5 card-shadow">
+        </button>
+        <button type="button" data-today-filter="debit" class="text-left w-full bg-white rounded-2xl p-3.5 card-shadow active:scale-[0.98] transition-transform">
           <p class="text-[11px] font-semibold text-slate-500">Today Debit</p>
           <p id="kpiTodayDebit" class="text-lg sm:text-xl font-extrabold text-rose-600 mt-0.5">₹0</p>
           <p id="kpiTodayDebitMeta" class="text-[10px] text-slate-500">0 entry</p>
-        </div>
+        </button>
         <div class="bg-white rounded-2xl p-3.5 card-shadow">
           <p class="text-[11px] font-semibold text-slate-500">Loan + EMI Paid (Month)</p>
           <p id="kpiLoanEmiPaid" class="text-lg sm:text-xl font-extrabold text-violet-700 mt-0.5">₹0</p>
@@ -308,6 +308,10 @@
             <input id="histSearch" type="text" placeholder="Search..." class="flex-1 sm:w-52 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl" />
             <select id="histType" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium"><option value="all">All</option><option value="credit">Credit</option><option value="debit">Debit</option></select>
           </div>
+        </div>
+        <div id="histFilterChip" class="hidden mb-3 flex items-center justify-between gap-2 bg-indigo-50 border border-indigo-200 rounded-full pl-3.5 pr-1.5 py-1.5">
+          <span data-chip-label class="text-[11px] font-bold text-indigo-700 truncate"></span>
+          <button type="button" id="clearHistFilter" class="shrink-0 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 rounded-full px-2.5 py-1 active:scale-95 transition-transform">✕ Clear</button>
         </div>
         <div id="histList" class="divide-y divide-slate-100"></div>
       </div>
