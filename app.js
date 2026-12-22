@@ -19,6 +19,33 @@ function getApiKey(forcePrompt = false) {
   return key;
 }
 
+
+/* Local (IST device) date — UTC toISOString raat ko pichli date de deta tha */
+function localDateStr(d = new Date()) {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+function parseAmount(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  const s = String(v ?? '').replace(/[₹,\s]/g, '').replace(/^(?:rs\.?|inr)/i, '');
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : 0;
+}
+function normTxType(v) {
+  const s = String(v || '').trim().toLowerCase();
+  return (s === 'credit' || s === 'cr' || s.startsWith('cred')) ? 'credit' : 'debit';
+}
+/* Auto-linked credit = card bill/EMI payment ka dusra side (bank debit pehle se hai) */
+function isAutoLinkedCredit(t) {
+  return !!t && normTxType(t.type) === 'credit' && t.source === 'Auto' && /bill paid|emi paid/i.test(t.merchant || '');
+}
+/* Internal transfer debit: bank -> card bill/EMI/loan. Kharcha pehle card spend me gin chuka,
+   isliye monthly/today expense debit me dobara nahi ginte (Bill+EMI Paid card me alag dikhta hai). */
+function isInternalPayDebit(t) {
+  return !!t && normTxType(t.type) === 'debit' && /^(card_bill|card_emi|loan):/.test(String(t.payTarget || ''));
+}
+
 // Official Indian Credit Card MITC / Key Fact Sheet rates (editable in app where applicable)
 const CARD_RATES = {
   axis_flipkart: { monthlyRate: 3.60, annualLabel: '52.86% p.a.', madPct: 2, minMad: 100, emiRateAnnual: 16, gstPct: 18 },
@@ -86,7 +113,9 @@ let state = {
   carLoan: null,
   histSearch: '',
   histType: 'all',
-  histPeriod: null
+  histPeriod: null,
+  carLoanMonth: '',
+  lastParseIsStatement: false
 };
 
 /* ---------------- Calculation Helpers (GST, EMI, MAD, Dates) ---------------- */
@@ -205,18 +234,39 @@ function getBillingCycle(card, now=new Date()){
   if(lastStmt>today) lastStmt=dateOnDay(today.getFullYear(),today.getMonth()-1,stmtDay);
   const nextStmt=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()+1,stmtDay);
   const prevStmt=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()-1,stmtDay);
-  // due date: statement ke baad aane wali dueDay wali date
   let due=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth(),dueDay);
   if(due<=lastStmt) due=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()+1,dueDay);
-  const txDate=t=>{const d=new Date(String(t.date||'').slice(0,10)+'T00:00:00');return isNaN(d)?null:d;};
+  /* DMY (22-12-2026) dates bhi chalein — txDateKey dono format samajhta hai */
+  const txDate=t=>{const k=txDateKey(t.date);if(!k)return null;const d=new Date(k+'T00:00:00');return isNaN(d)?null:d;};
   const inRange=(t,a,b)=>{const d=txDate(t);return d&&d>a&&d<=b;};
-  const spends=state.transactions.filter(t=>t.accountId===card.id&&t.type==='debit'&&!t.payTarget);
-  const billedSpend=spends.filter(t=>inRange(t,prevStmt,lastStmt)).reduce((x,t)=>x+(Number(t.amount)||0),0);
-  const currentSpend=spends.filter(t=>inRange(t,lastStmt,nextStmt)).reduce((x,t)=>x+(Number(t.amount)||0),0);
-  const paidAfterStmt=state.transactions.filter(t=>{const d=txDate(t);return d&&d>lastStmt&&((t.payTarget==='card_bill:'+card.id)||(t.accountId===card.id&&t.type==='credit'));}).reduce((x,t)=>x+(Number(t.amount)||0),0);
+  const spends=state.transactions.filter(t=>t.accountId===card.id&&normTxType(t.type)==='debit'&&!t.payTarget);
+  const billedSpend=spends.filter(t=>inRange(t,prevStmt,lastStmt)).reduce((x,t)=>x+parseAmount(t.amount),0);
+  const currentSpend=spends.filter(t=>{const d=txDate(t);return d&&d>lastStmt&&d<=nextStmt&&d<=today;}).reduce((x,t)=>x+parseAmount(t.amount),0);
+  /* Payment window: (lastStmt, due] — future-dated payment nahi ginta.
+     Due nikal gaya ho to late payment next statement tak is bill me ginta hai. */
+  const payUpper=due<today?(today<nextStmt?today:nextStmt):due;
+  const inPayWindow=t=>{const d=txDate(t);return d&&d>lastStmt&&d<=payUpper&&d<=today;};
+  const payDebits=state.transactions.filter(t=>inPayWindow(t)&&normTxType(t.type)==='debit'&&t.payTarget==='card_bill:'+card.id);
+  const cardCredits=state.transactions.filter(t=>inPayWindow(t)&&t.accountId===card.id&&normTxType(t.type)==='credit');
+  /* Double-count fix: ek hi payment ke dono side (bank debit payTarget + auto credit)
+     sirf EK baar gino. Amount+date match wala credit duplicate hai; alag credit
+     (cash/refund payment) alag se ginta hai. */
+  const unmatched=[...payDebits];
+  let paidAfterStmt=payDebits.reduce((x,t)=>x+parseAmount(t.amount),0);
+  cardCredits.forEach(c=>{
+    const cd=txDate(c);
+    const idx=unmatched.findIndex(p=>Math.abs(parseAmount(p.amount)-parseAmount(c.amount))<1&&Math.abs(txDate(p)-cd)<=3*86400000);
+    if(idx>=0){unmatched.splice(idx,1);return;}
+    paidAfterStmt+=parseAmount(c.amount);
+  });
+  const outstanding=Math.max(0,parseAmount(card.outstanding));
   const hasTx=billedSpend>0||currentSpend>0;
-  const billedDue=hasTx?Math.max(0,billedSpend-paidAfterStmt):(Number(card.outstanding)||0);
-  return {stmtDay,dueDay,lastStmt,nextStmt,due,billedSpend,currentSpend,paidAfterStmt,billedDue,hasTx,
+  const txBilledDue=Math.max(0,billedSpend-paidAfterStmt);
+  /* Outstanding me current cycle spend bhi hota hai; bacha hua hissa billed/carryover hai.
+     Sirf current-cycle tx ho tab bhi purana billed due zero nahi hoga. */
+  const impliedBilledDue=Math.max(0,outstanding-currentSpend);
+  const billedDue=hasTx?Math.max(txBilledDue,impliedBilledDue):outstanding;
+  return {stmtDay,dueDay,lastStmt,nextStmt,due,billedSpend,currentSpend,paidAfterStmt,billedDue,hasTx,outstanding,
     dueInDays:Math.round((due-today)/86400000),
     cycleLabel:`${fmtD(new Date(lastStmt.getTime()+86400000))} – ${fmtD(nextStmt)}`,
     billedLabel:`${fmtD(new Date(prevStmt.getTime()+86400000))} – ${fmtD(lastStmt)}`};
@@ -330,6 +380,10 @@ function getUpcomingEmis() {
     if (od) { e.overdue = od; e.totalHit = round2(e.totalHit + od.total); }
   });
   return items.sort((a, b) => {
+    /* Overdue sabse pehle (zyada din overdue upar), phir due date order */
+    const oa = a.overdue ? a.overdue.days : -1;
+    const ob = b.overdue ? b.overdue.days : -1;
+    if (oa !== ob) return ob - oa;
     const da = a.dueInfo ? a.dueInfo.diffDays : 999;
     const db = b.dueInfo ? b.dueInfo.diffDays : 999;
     return da - db;
@@ -343,8 +397,8 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const p = JSON.parse(raw);
-      if (Array.isArray(p.banks) && p.banks.length) state.banks = p.banks;
-      if (Array.isArray(p.cards) && p.cards.length) {
+      if (Array.isArray(p.banks)) state.banks = p.banks; /* khaali list bhi valid hai — defaults wapas nahi aayenge */
+      if (Array.isArray(p.cards)) { /* saare card remove kiye to khaali hi rahega */
         state.cards = p.cards.map(c => ({
           ...c,
           emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual,
@@ -415,14 +469,17 @@ function getAllAccountsList() {
 }
 
 function getAccountInfo(id) {
-  return getAllAccountsList().find(a => a.id === id) || { id: 'other', name: id || 'Other', group: 'bank', color: '#64748b' };
+  const found = getAllAccountsList().find(a => a.id === id);
+  if (found) return found;
+  const tx = state.transactions.find(t => t.accountId === id && t.accountName);
+  return { id: id || 'other', name: (tx && tx.accountName) || id || 'Other', group: 'bank', color: '#64748b' };
 }
 
 function isAxisShared(c) { return AXIS_SHARED_IDS.includes(c.id); }
 
 function getAxisSharedLimit() {
   const first = state.cards.find(x => isAxisShared(x));
-  return first ? (Number(first.limit) || 0) : 17000;
+  return first ? (Number(first.limit) || 0) : 0; /* koi Axis card nahi to phantom limit nahi */
 }
 
 function getAxisSharedUsed(excludeId = null, overrideUsed = 0) {
@@ -440,7 +497,8 @@ function getCardAvailable(c) {
 
 function getTotalCardAvailable() {
   const nonAxisAvail = state.cards.filter(c => !isAxisShared(c)).reduce((s, c) => s + getCardAvailable(c), 0);
-  const axisAvail = Math.max(0, getAxisSharedLimit() - getAxisSharedUsed());
+  const hasAxis = state.cards.some(c => isAxisShared(c));
+  const axisAvail = hasAxis ? Math.max(0, getAxisSharedLimit() - getAxisSharedUsed()) : 0;
   return nonAxisAvail + axisAvail;
 }
 
@@ -484,7 +542,8 @@ function applyTxToBalances(tx, direction = 1) {
   let changed = false;
 
   // 1) Linked target (Bank debit -> Card Bill / Card EMI / Loan paid)
-  if (tx.payTarget && String(tx.payTarget).includes(':')) {
+  // Sirf DEBIT par: credit entry par payTarget bank ko galat debit kar deta tha.
+  if (!isCredit && tx.payTarget && String(tx.payTarget).includes(':')) {
     const [kind, id] = String(tx.payTarget).split(':');
     const srcBank = state.banks.find(b => b.id === tx.accountId);
     if (srcBank) {
@@ -586,12 +645,14 @@ function populateDropdowns() {
     '<optgroup label="Credit Cards">' + state.cards.map(c => `<option value="${c.id}">${c.name}</option>`).join('') + '</optgroup>',
     '<optgroup label="Loans"><option value="slice_loan">Slice Borrow</option><option value="personal_loan">Personal / Other Loan</option></optgroup>'
   ].join('');
-  document.getElementById('pAccount').innerHTML = html;
-  document.getElementById('mAccount').innerHTML = html;
+  const pAcc = document.getElementById('pAccount');
+  const mAcc = document.getElementById('mAccount');
+  if (pAcc) pAcc.innerHTML = html;
+  if (mAcc) mAcc.innerHTML = html;
 
   const calcCard = document.getElementById('calcCard');
   if (calcCard) {
-    calcCard.innerHTML = state.cards.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('');
+    calcCard.innerHTML = state.cards.length ? state.cards.map(c => `<option value="${c.id}">${escapeHtml(c.name)}</option>`).join('') : '<option value="">Koi card nahi hai</option>';
   }
   populatePayTargetDropdown();
 }
@@ -618,11 +679,13 @@ function txDateKey(dateStr) {
   const dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
   if (dmy) return `${dmy[3]}-${String(dmy[2]).padStart(2, '0')}-${String(dmy[1]).padStart(2, '0')}`;
   const dt = new Date(s);
-  return Number.isNaN(dt.getTime()) ? '' : dt.toLocaleDateString('en-CA');
+  return Number.isNaN(dt.getTime()) ? '' : localDateStr(dt);
 }
 function openHistoryFiltered(period, type) {
   state.histPeriod = period;
   state.histType = type || 'all';
+  state.histSearch = '';
+  const hs = document.getElementById('histSearch'); if (hs) hs.value = '';
   const sel = document.getElementById('histType'); if (sel) sel.value = state.histType;
   switchTab('history');
 }
@@ -663,7 +726,7 @@ function getFilteredTransactions() {
       if (!hay.includes(state.search.toLowerCase())) return false;
     }
     return true;
-  }).sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  }).sort((a, b) => txDateKey(b.date).localeCompare(txDateKey(a.date)));
 }
 
 /* ---------------- Rendering ---------------- */
@@ -676,16 +739,18 @@ function renderUpcomingEmisCard() {
   const totalGst = emis.reduce((s, e) => s + (Number(e.gstEstimate) || 0), 0);
   const totalWithGst = totalBase + totalGst;
   const dueTodayCount = emis.filter(e => e.dueInfo && e.dueInfo.diffDays === 0).length;
+  const overdueCount = emis.filter(e => e.overdue).length;
 
   box.innerHTML = `
     <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2.5">
-        <span class="w-8 h-8 rounded-xl ${dueTodayCount > 0 ? 'bg-rose-100 text-rose-600' : 'bg-violet-50 text-violet-600'} flex items-center justify-center shrink-0">
+        <span class="w-8 h-8 rounded-xl ${(dueTodayCount > 0 || overdueCount > 0) ? 'bg-rose-100 text-rose-600' : 'bg-violet-50 text-violet-600'} flex items-center justify-center shrink-0">
           <i data-lucide="calendar-clock" class="w-4 h-4"></i>
         </span>
         <div>
           <h2 class="text-sm font-bold text-slate-900 flex items-center gap-2">
             Upcoming EMIs
+            ${overdueCount > 0 ? `<span class="text-[10px] font-bold bg-rose-700 text-white px-2 py-0.5 rounded-full">${overdueCount} OVERDUE</span>` : ''}
             ${dueTodayCount > 0 ? `<span class="text-[10px] font-bold bg-rose-600 text-white px-2 py-0.5 rounded-full">${dueTodayCount} Due Today</span>` : ''}
           </h2>
           <p class="text-[11px] text-slate-500">${emis.length} active • Card EMI incl. est. 18% GST (9% CGST + 9% SGST)</p>
@@ -701,7 +766,7 @@ function renderUpcomingEmisCard() {
         ${emis.map(e => {
           const isToday = e.dueInfo && e.dueInfo.diffDays === 0;
           const isSoon = e.dueInfo && e.dueInfo.diffDays > 0 && e.dueInfo.diffDays <= 3;
-          const rowClass = isToday
+          const rowClass = (isToday || e.overdue)
             ? 'emi-due-today'
             : isSoon
               ? 'bg-amber-50/90 border border-amber-200'
@@ -779,7 +844,7 @@ function renderUpcomingEmiDetail(emis) {
         </div>
         <div class="flex items-center gap-2">
           ${editBtn}
-          <button type="button" id="closeEmiDetailBtn" class="text-[11px] font-semibold text-slate-500 hover:text-slate-900 bg-white border border-slate-200 px-2 py-1 rounded-lg">✕</button>
+          <button type="button" id="closeEmiDetailBtn" aria-label="Close EMI breakdown" class="text-[11px] font-semibold text-slate-600 hover:text-slate-900 bg-white border border-slate-200 px-2 py-1 rounded-lg">✕</button>
         </div>
       </div>
 
@@ -935,8 +1000,92 @@ function renderKpiBreakdown(allCredits, allDebits, totalBankBal, totalCardOut, t
   </div>`;
 }
 
+
+/* ---------- Extra features: due alerts, monthly chart, top spending ---------- */
+function renderDueAlerts() {
+  const box = document.getElementById('dueAlertsBanner');
+  if (!box) return;
+  const alerts = [];
+  state.cards.forEach(c => {
+    const b = getBillingCycle(c);
+    if (b.billedDue > 0 && b.dueInDays <= 5) {
+      alerts.push({ tab: 'accounts', overdue: b.dueInDays < 0, days: b.dueInDays,
+        text: `${c.name} bill ${formatINR(b.billedDue)} — ${b.dueInDays < 0 ? Math.abs(b.dueInDays) + ' din OVERDUE' : b.dueInDays === 0 ? 'AAJ due hai' : b.dueInDays + ' din me due'} (${fmtD(b.due)})` });
+    }
+  });
+  getUpcomingEmis().forEach(e => {
+    if (e.overdue) alerts.push({ tab: 'loans', overdue: true, days: -e.overdue.days, text: `${e.name} EMI ${formatINR(e.totalHit)} — ${e.overdue.days} din OVERDUE` });
+    else if (e.dueInfo && e.dueInfo.diffDays <= 3) alerts.push({ tab: 'loans', overdue: false, days: e.dueInfo.diffDays, text: `${e.name} EMI ${formatINR(e.totalHit)} — ${e.dueInfo.diffDays === 0 ? 'AAJ due hai' : e.dueInfo.diffDays + ' din me due'} (${e.dueInfo.label})` });
+  });
+  alerts.sort((a, b) => a.days - b.days);
+  if (!alerts.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  box.classList.remove('hidden');
+  box.innerHTML = `<div class="rounded-2xl border ${alerts.some(a => a.overdue) ? 'bg-rose-50 border-rose-300' : 'bg-amber-50 border-amber-300'} px-4 py-3 space-y-1.5" role="alert">
+    <p class="text-xs font-extrabold ${alerts.some(a => a.overdue) ? 'text-rose-800' : 'text-amber-900'} flex items-center gap-1.5"><i data-lucide="alarm-clock" class="w-4 h-4"></i> Due Alerts (${alerts.length})</p>
+    ${alerts.slice(0, 5).map(a => `<button type="button" data-alert-tab="${a.tab}" class="block w-full text-left text-xs font-semibold ${a.overdue ? 'text-rose-800' : 'text-amber-900'} hover:underline truncate">• ${escapeHtml(a.text)}</button>`).join('')}
+    ${alerts.length > 5 ? `<p class="text-[11px] text-slate-600">+${alerts.length - 5} aur due hain</p>` : ''}
+  </div>`;
+}
+function renderMonthlyChart() {
+  const box = document.getElementById('monthlyChartCard');
+  if (!box) return;
+  const now = new Date();
+  const months = [];
+  for (let i = 5; i >= 0; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+    months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
+  }
+  const data = months.map(mk => {
+    const txs = state.transactions.filter(t => normalizeMonthKey(t.date) === mk);
+    return { mk,
+      credit: txs.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t)).reduce((s, t) => s + parseAmount(t.amount), 0),
+      debit: txs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t)).reduce((s, t) => s + parseAmount(t.amount), 0) };
+  });
+  const max = Math.max(1, ...data.flatMap(d => [d.credit, d.debit]));
+  /* Top spending: is mahine account + category (bill/EMI transfer excluded) */
+  const curMk = getCurrentMonthKey();
+  const spend = state.transactions.filter(t => normalizeMonthKey(t.date) === curMk && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
+  const byAcc = {}, byCat = {};
+  spend.forEach(t => {
+    byAcc[t.accountId] = (byAcc[t.accountId] || 0) + parseAmount(t.amount);
+    const cat = t.category || 'Other';
+    byCat[cat] = (byCat[cat] || 0) + parseAmount(t.amount);
+  });
+  const topAcc = Object.entries(byAcc).sort((a, b) => b[1] - a[1])[0];
+  const topCat = Object.entries(byCat).sort((a, b) => b[1] - a[1])[0];
+  box.innerHTML = `
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <h2 class="text-sm font-bold text-slate-900">Last 6 Months — Credit vs Debit</h2>
+      <p class="text-[11px] font-semibold text-slate-600"><span class="text-emerald-600">■</span> Credit &nbsp;<span class="text-rose-600">■</span> Debit (bill/EMI transfer excluded)</p>
+    </div>
+    <div class="grid grid-cols-6 gap-2 sm:gap-3 items-end">
+      ${data.map(d => `<div class="text-center space-y-1 min-w-0">
+        <div class="flex items-end justify-center gap-1 h-24" title="${getMonthDisplayLabel(d.mk)}: Credit ${formatINR(d.credit)}, Debit ${formatINR(d.debit)}">
+          <div class="w-3 sm:w-4 rounded-t-lg bg-emerald-500/90" style="height:${Math.max(3, Math.round(d.credit / max * 100))}%"></div>
+          <div class="w-3 sm:w-4 rounded-t-lg bg-rose-500/90" style="height:${Math.max(3, Math.round(d.debit / max * 100))}%"></div>
+        </div>
+        <p class="text-[10px] font-bold text-slate-700 truncate">${getMonthDisplayLabel(d.mk).split(' ')[0]}</p>
+        <p class="text-[9px] text-slate-500 leading-tight">${formatINR(d.credit)}<br>${formatINR(d.debit)}</p>
+      </div>`).join('')}
+    </div>
+    <div class="grid grid-cols-2 gap-3 mt-4">
+      <div class="glass-inner rounded-2xl p-3">
+        <p class="text-[11px] font-semibold text-slate-600">Top Spending Account (${getMonthDisplayLabel(curMk)})</p>
+        <p class="text-sm font-extrabold text-slate-900 truncate mt-0.5">${topAcc ? escapeHtml(getAccountInfo(topAcc[0]).name) : '—'}</p>
+        <p class="text-xs font-bold text-rose-600">${topAcc ? formatINR(topAcc[1]) : 'Koi kharcha nahi'}</p>
+      </div>
+      <div class="glass-inner rounded-2xl p-3">
+        <p class="text-[11px] font-semibold text-slate-600">Top Spending Category</p>
+        <p class="text-sm font-extrabold text-slate-900 truncate mt-0.5">${topCat ? escapeHtml(topCat[0]) : '—'}</p>
+        <p class="text-xs font-bold text-rose-600">${topCat ? formatINR(topCat[1]) : 'Koi kharcha nahi'}</p>
+      </div>
+    </div>`;
+}
+
 function renderOverview() {
   populateMonthFilter();
+  renderDueAlerts();
+  renderMonthlyChart();
   const txs = getFilteredTransactions();
   const curMonth = state.monthFilter !== 'all' ? state.monthFilter : getCurrentMonthKey();
 
@@ -946,9 +1095,10 @@ function renderOverview() {
   const totalLoansOut = state.loans.reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
 
   const allPeriodTxs = state.transactions.filter(t => state.monthFilter === 'all' || normalizeMonthKey(t.date) === state.monthFilter);
-  const isAutoLinked = t => t.source === 'Auto' && /bill paid|emi paid/i.test(t.merchant || '');
-  const allCredits = allPeriodTxs.filter(t => t.type === 'credit' && !isAutoLinked(t));
-  const allDebits = allPeriodTxs.filter(t => t.type === 'debit');
+  const allCredits = allPeriodTxs.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
+  /* Bill/EMI/loan payment debit internal transfer hai — kharcha card spend me gin chuka.
+     Expense debit se bahar, neeche Bill+EMI Paid me alag dikhta hai. */
+  const allDebits = allPeriodTxs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   const allSumCredit = allCredits.reduce((s, t) => s + Number(t.amount || 0), 0);
   const allSumDebit = allDebits.reduce((s, t) => s + Number(t.amount || 0), 0);
   const periodLabel = state.monthFilter === 'all' ? 'All time' : getMonthDisplayLabel(state.monthFilter);
@@ -958,17 +1108,17 @@ function renderOverview() {
   document.getElementById('kpiCredits').textContent = formatINR(allSumCredit);
   document.getElementById('kpiCreditCount').textContent = `${allCredits.length} credit • ${periodLabel} • Tap: sirf ye`;
   document.getElementById('kpiDebits').textContent = formatINR(allSumDebit);
-  document.getElementById('kpiDebitCount').textContent = `${allDebits.length} debit • ${periodLabel} • Tap: sirf ye`;
+  document.getElementById('kpiDebitCount').textContent = `${allDebits.length} debit • ${periodLabel} • bill/EMI transfer excluded • Tap: sirf ye`;
   document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut);
   document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)} • Loan ${formatINR(totalLoansOut)}`;
-  const todayStr = new Date().toLocaleDateString('en-CA');
-  const todayTxs = state.transactions.filter(t => txDateKey(t.date) === todayStr && !isAutoLinked(t));
-  const tCr = todayTxs.filter(t => t.type === 'credit'), tDb = todayTxs.filter(t => t.type === 'debit');
+  const todayStr = localDateStr();
+  const todayTxs = state.transactions.filter(t => txDateKey(t.date) === todayStr && !isAutoLinkedCredit(t));
+  const tCr = todayTxs.filter(t => normTxType(t.type) === 'credit'), tDb = todayTxs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   document.getElementById('kpiTodayCredit').textContent = formatINR(tCr.reduce((s, t) => s + Number(t.amount || 0), 0));
   document.getElementById('kpiTodayCreditMeta').textContent = `${tCr.length} entry • Aaj • Tap: sirf aaj`;
   document.getElementById('kpiTodayDebit').textContent = formatINR(tDb.reduce((s, t) => s + Number(t.amount || 0), 0));
   document.getElementById('kpiTodayDebitMeta').textContent = `${tDb.length} entry • Aaj • Tap: sirf aaj`;
-  const loanEmiPaid = allPeriodTxs.filter(t => t.type === 'debit' && (String(t.payTarget || '').startsWith('loan:') || String(t.payTarget || '').startsWith('card_emi:') || /emi paid|loan.*paid/i.test(t.merchant || '')));
+  const loanEmiPaid = allPeriodTxs.filter(t => normTxType(t.type) === 'debit' && (isInternalPayDebit(t) || /emi paid|loan.*paid|bill paid/i.test(t.merchant || '')));
   document.getElementById('kpiLoanEmiPaid').textContent = formatINR(loanEmiPaid.reduce((s, t) => s + Number(t.amount || 0), 0));
   document.getElementById('kpiLoanEmiPaidMeta').textContent = `${loanEmiPaid.length} payment • ${periodLabel}`;
 
@@ -1071,12 +1221,12 @@ function renderOverview() {
               <p class="text-sm font-bold ${isCr ? 'text-emerald-600' : 'text-slate-900'}">${isCr ? '+' : '-'}${formatINR(t.amount)}</p>
               <p class="text-[11px] text-slate-400">${escapeHtml(t.date)}</p>
             </div>
-            <button data-del-tx="${t.id}" class="p-1.5 text-slate-300 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+            <button type="button" aria-label="Delete transaction" data-del-tx="${t.id}" class="p-1.5 text-slate-500 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
           </div>
         </div>`;
     }).join('');
   }
-  lucide.createIcons();
+  window.lucide?.createIcons();
 }
 
 function renderAccountSpotlight(accId, filteredTxs, curMonth) {
@@ -1267,6 +1417,7 @@ function renderAccountSpotlight(accId, filteredTxs, curMonth) {
 function renderOverviewCards() {
   const container = document.getElementById('overviewCardsRow');
   if (!container) return;
+  if (!state.cards.length) { container.innerHTML = '<p class="col-span-full text-xs text-slate-600 bg-white/70 rounded-2xl px-4 py-5 text-center card-shadow">Koi credit card nahi hai. Banks &amp; Cards tab se Add Card karo.</p>'; return; }
   container.innerHTML = state.cards.map(c => {
     const shared = isAxisShared(c);
     const out = Number(c.outstanding) || 0;
@@ -1325,7 +1476,7 @@ function renderAccounts() {
       </div>`;
   }).join('');
 
-  document.getElementById('cardsGrid').innerHTML = state.cards.map(c => {
+  document.getElementById('cardsGrid').innerHTML = state.cards.length ? state.cards.map(c => {
     const shared = isAxisShared(c);
     const rule = getCardRule(c.id);
     const effLimit = shared ? getAxisSharedLimit() : (Number(c.limit) || 0);
@@ -1374,7 +1525,7 @@ function renderAccounts() {
           <div class="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden"><div class="h-full ${barColor} rounded-full" style="width:${pct}%"></div></div>
         </div>
       </div>`;
-  }).join('');
+  }).join('') : '<div class="col-span-full bg-white/80 rounded-2xl p-6 text-center text-sm text-slate-600 border border-dashed border-slate-300">Koi credit card nahi hai. Upar <strong>+ Add Card</strong> se add karo.</div>';
 }
 
 function renderLoanCard(l) {
@@ -1394,7 +1545,7 @@ function renderLoanCard(l) {
         </div>
         <div class="flex gap-1">
           <button data-edit-loan="${l.id}" class="text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg">Edit</button>
-          <button data-del-loan="${l.id}" class="p-1 text-slate-300 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+          <button type="button" aria-label="Delete loan" data-del-loan="${l.id}" class="p-1 text-slate-500 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
         </div>
       </div>
       <div class="grid grid-cols-2 gap-2">
@@ -1430,7 +1581,7 @@ function renderLoans() {
     ? `<div class="col-span-full bg-white/80 rounded-2xl p-6 text-center text-sm text-slate-400 border border-dashed border-slate-200">Koi Personal Loan ya Other Loan add nahi hai. Upar <strong>+ Add Borrow / Loan / EMI</strong> se add karo.</div>`
     : otherLoans.map(renderLoanCard).join('');
 
-  lucide.createIcons();
+  window.lucide?.createIcons();
 }
 
 /* ---------------- Sync & API ---------------- */
@@ -1453,7 +1604,7 @@ async function pushStateToSheet(opts = {}) {
         loans: opts.onlyBanks ? undefined : state.loans
       })
     });
-    showToast('Saved to Sheet (Credit Card Usage & Banks & Loans)!');
+    showToast('Sheet ko bhej diya — Sync karke confirm kar lo.');
   } catch (e) {
     showToast('Saved locally — Sheet push failed.');
   }
@@ -1531,46 +1682,68 @@ async function syncFromGoogleSheet(showMsg = false) {
     const raw = await res.text();
     let data;
     try { data = JSON.parse(raw); } catch (e) {
-      // HTML aaya matlab deployment public nahi hai (Access Denied / login page)
       if (showMsg) showToast(res.status === 403
         ? 'Sync failed — Apps Script deployment access band hai. Deploy > Anyone karo.'
         : 'Sync failed — server ne JSON nahi bheja (HTTP ' + res.status + ').');
       return;
     }
-    if (data && data.error === 'Unauthorized') {
-      localStorage.removeItem(API_KEY_STORAGE);
-      if (showMsg) showToast('Wrong Secret Key — please try again.');
+    /* Server error JSON aaye to success bilkul nahi dikhana */
+    if (!data || typeof data !== 'object' || data.error) {
+      const errMsg = data && data.error ? String(data.error) : 'Empty response';
+      if (/unauthor/i.test(errMsg)) {
+        localStorage.removeItem(API_KEY_STORAGE);
+        if (showMsg) showToast('Wrong Secret Key — please try again.');
+      } else if (showMsg) {
+        showToast('Sync failed — ' + errMsg.slice(0, 90));
+      }
       return;
     }
-    if (data && Array.isArray(data.transactions)) {
+    if (!res.ok) {
+      if (showMsg) showToast('Sync failed — HTTP ' + res.status);
+      return;
+    }
+    if (Array.isArray(data.transactions)) {
       const seen = new Set();
       const cleaned = [];
       data.transactions.forEach(t => {
+        if (!t || typeof t !== 'object') return;
         const mLow = String(t.merchant || '').toLowerCase();
         if (mLow.includes('view the below e-mailer') || mLow.includes('choosing dbs')) return;
+        const accountName = String(t.accountName || t.account || '').trim();
+        const knownId = ACCOUNT_NAME_TO_ID[accountName]
+          || (state.cards.find(c => c.name.toLowerCase() === accountName.toLowerCase()) || {}).id
+          || (state.banks.find(b => b.name.toLowerCase() === accountName.toLowerCase()) || {}).id
+          || (t.accountId && (state.cards.some(c => c.id === t.accountId) || state.banks.some(b => b.id === t.accountId) || ['slice_loan', 'personal_loan'].includes(t.accountId)) ? t.accountId : '');
+        /* Unknown account ko IDFC bank me mat dalo — naam ke saath alag rakho */
+        const accountId = knownId || (accountName
+          ? 'unknown_' + accountName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+          : 'unknown_account');
         const norm = {
-          id: t.id,
+          id: t.id || ('sheet_' + cleaned.length + '_' + txDateKey(t.date)),
           date: t.date,
-          type: t.type === 'credit' ? 'credit' : 'debit',
-          amount: Number(t.amount) || 0,
-          accountId: ACCOUNT_NAME_TO_ID[t.accountName] || (state.cards.find(c => c.name.toLowerCase() === String(t.accountName || '').toLowerCase()) || {}).id || (state.banks.find(b => b.name.toLowerCase() === String(t.accountName || '').toLowerCase()) || {}).id || 'idfc_bank',
-          merchant: String(t.merchant || t.accountName || 'Transaction').replace(/\s+on\s+\d{1,2}\s*[A-Za-z]{3}.*$/i, '').trim(),
+          type: normTxType(t.type),
+          amount: parseAmount(t.amount),
+          accountId,
+          accountName: knownId ? undefined : (accountName || 'Unknown Account'),
+          merchant: String(t.merchant || accountName || 'Transaction').replace(/\s+on\s+\d{1,2}\s*[A-Za-z]{3}.*$/i, '').trim(),
           category: t.category || 'Other',
-          source: t.source || 'Sheet'
+          source: t.source || 'Sheet',
+          payTarget: t.payTarget || undefined
         };
-        const key = `${norm.date}|${norm.type}|${norm.amount}|${norm.accountId}`;
+        /* Dedup me merchant bhi: same amount/date/account ke alag kharche na udein */
+        const key = `${txDateKey(norm.date) || norm.date}|${norm.type}|${norm.amount}|${norm.accountId}|${norm.merchant.toLowerCase()}`;
         if (seen.has(key)) return;
         seen.add(key);
         cleaned.push(norm);
       });
       state.transactions = cleaned;
     }
-    if (Array.isArray(data.banks) && data.banks.length) state.banks = data.banks;
-    if (Array.isArray(data.cards) && data.cards.length) {
+    if (Array.isArray(data.banks)) state.banks = data.banks;
+    if (Array.isArray(data.cards)) {
       state.cards = data.cards.map(c => ({
         ...c,
         emiRateAnnual: Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual,
-          statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
+        statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
       }));
     }
     if (Array.isArray(data.loans)) state.loans = data.loans;
@@ -1578,12 +1751,12 @@ async function syncFromGoogleSheet(showMsg = false) {
     if (data.carLoan) state.carLoan = data.carLoan;
 
     saveState();
+    populateDropdowns();
     renderOverview();
     renderAccounts();
     renderLoans();
     renderHistory();
     renderCarLoan();
-    populateDropdowns();
     if (showMsg) showToast(`Synced ${state.transactions.length} entries & card limits!`);
   } catch (err) {
     if (showMsg) showToast('Sync failed — check Apps Script deployment');
@@ -1596,15 +1769,40 @@ async function syncFromGoogleSheet(showMsg = false) {
 
 function parseSmsText(text) {
   const low = text.toLowerCase();
-  const isStatement = /(statement.*(generated|ready|available)|total amount due|minimum amount due|payment due date|bill.*generated|e-statement)/.test(low) && !/(debited|credited|spent|payment received|paid successfully)/.test(low);
+  const isPaymentReceived = /(payment\s+(?:of\s+)?(?:rs\.?|inr|₹)?\s*[0-9,]*\s*(?:has\s+been\s+)?received|received\s+(?:rs\.?|inr|₹)?\s*[0-9,]+\s*(?:towards|against|for)\s+(?:your\s+)?(?:credit\s+)?card|payment\s+credited\s+to\s+(?:your\s+)?(?:credit\s+)?card)/.test(low);
+  const isStatement = /(statement.*(generated|ready|available)|total amount due|minimum amount due|payment due date|bill.*generated|e-statement)/.test(low)
+    && !/(debited|credited|spent|payment received|paid successfully)/.test(low);
   const isDebitStrong = /(debited\s+by|is\s+debited|spent\s+on|a\/c.*debited|paid\s+to|trf\s+to|withdrawn|purchase\s+of)/.test(low);
-  const isCreditStrong = /(credited\s+to\s+your|credited\s+by|has\s+been\s+credited|received\s+(?:rs|inr|₹)|refund\s+of|cashback\s+of|salary\s+credited|deposited\s+to)/.test(low);
+  const isCreditStrong = isPaymentReceived || /(credited\s+to\s+your|credited\s+by|has\s+been\s+credited|received\s+(?:rs|inr|₹)|refund\s+of|cashback\s+of|salary\s+credited|deposited\s+to)/.test(low);
   const isCredit = isDebitStrong && !isCreditStrong ? false : (isCreditStrong || (/(credited|received|refund|cashback|salary|deposited)/.test(low) && !/(debited|spent|paid|trf to)/.test(low)));
 
-  const dueMatch = text.match(/(?:total amount due|total due|amount due)\D{0,20}(?:rs\.?|inr|₹)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
-  const amtMatch = dueMatch || text.match(/(?:rs\.?|inr|₹)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i)
-    || text.match(/(?:debited\s+by|credited\s+by|spent|paid|transferred|of)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
-  const amount = amtMatch ? parseFloat(amtMatch[1].replace(/,/g, '')) : '';
+  /* Amount: pehle TOTAL amount due (Minimum Due kabhi nahi), phir verb ke paas wala,
+     phir generic Rs — balance/limit wala amount skip. */
+  const amtRe = '([0-9][0-9,]*(?:\\.[0-9]{1,2})?)';
+  const totalDueMatch = text.match(new RegExp('(?:total\\s+amount\\s+due|total\\s+due|statement\\s+balance|total\\s+outstanding)\\D{0,25}?(?:rs\\.?|inr|₹)?\\s*' + amtRe, 'i'));
+  let amountDueMatch = null;
+  if (!totalDueMatch) {
+    const re = new RegExp('amount\\s+due\\D{0,25}?(?:rs\\.?|inr|₹)?\\s*' + amtRe, 'gi');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const before = text.slice(Math.max(0, m.index - 12), m.index).toLowerCase();
+      if (!/(minimum|min\.?)\s*$/.test(before)) { amountDueMatch = m; break; }
+    }
+  }
+  const verbMatch = text.match(new RegExp('(?:debited\\s+by|credited\\s+by|credited\\s+with|spent\\s+of|paid\\s+of|received\\s+of|payment\\s+of|refund\\s+of|transferred\\s+of|of)\\s*(?:rs\\.?|inr|₹)?\\s*' + amtRe, 'i'))
+    || text.match(new RegExp('(?:debited|credited|spent|paid|received|withdrawn)\\D{0,15}?(?:rs\\.?|inr|₹)\\s*' + amtRe, 'i'));
+  let genericMatch = null;
+  {
+    const re = new RegExp('(?:rs\\.?|inr|₹)\\s*' + amtRe, 'gi');
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      const before = text.slice(Math.max(0, m.index - 28), m.index).toLowerCase();
+      if (/(avl\.?\s*bal|available\s+balance|balance|limit|minimum|min\.?\s+due)\D*$/.test(before)) continue;
+      genericMatch = m; break;
+    }
+  }
+  const amtMatch = totalDueMatch || amountDueMatch || verbMatch || genericMatch;
+  const amount = amtMatch ? parseAmount(amtMatch[1]) : '';
 
   const rules = [
     { id: 'axis_flipkart', keys: ['axis flipkart', 'flipkart credit card', 'flipkart axis'] },
@@ -1621,17 +1819,19 @@ function parseSmsText(text) {
     { id: 'dbs_bank', keys: ['dbs bank', 'digibank', 'dbs'] },
     { id: 'sbi_bank', keys: ['state bank', 'sbi', 'upi user'] }
   ];
-  let accountId = 'idfc_bank';
+  let accountId = state.banks[0] ? state.banks[0].id : 'unknown_account';
   for (const r of rules) { if (r.keys.some(k => low.includes(k))) { accountId = r.id; break; } }
-  // Card bill payment: bank se debit, card due kam — dono link karo
-  let payTarget = '';
   const cardRule = rules.find(r => state.cards.some(c => c.id === r.id) && r.keys.some(k => low.includes(k)));
   const bankRule = rules.find(r => state.banks.some(b => b.id === r.id) && r.keys.some(k => low.includes(k)));
-  const isCardPayment = cardRule && /(credit card payment|card payment|payment.*towards|towards.*credit card|bill payment|paid.*credit card|debited.*credit card)/.test(low);
-  if (isCardPayment && !isStatement) {
+  /* Card bill payment link SIRF bank-debit message par, aur bank pehchana ho tabhi.
+     "Payment received" card par credit hai — bank guess karke debit nahi karna. */
+  let payTarget = '';
+  const mentionsCardPayment = /(credit card payment|card payment|payment.*towards|towards.*credit card|bill payment|paid.*credit card|debited.*credit card)/.test(low);
+  if (cardRule && mentionsCardPayment && !isStatement && !isPaymentReceived && isDebitStrong && bankRule) {
     payTarget = `card_bill:${cardRule.id}`;
-    accountId = bankRule ? bankRule.id : accountId;
-    if (!bankRule) accountId = state.banks[0] ? state.banks[0].id : accountId;
+    accountId = bankRule.id;
+  } else if (cardRule && isPaymentReceived && !isStatement) {
+    accountId = cardRule.id;
   }
 
   let category = 'Other';
@@ -1646,11 +1846,21 @@ function parseSmsText(text) {
 
   const merchMatch = text.match(/(?:trf\s+to|at|to|from|towards|for)\s+([A-Za-z0-9 &._-]{2,26}?)(?=\s+on|\s+refno|\.|,|$)/i);
   let merchant = merchMatch ? merchMatch[1].trim() : getAccountInfo(accountId).name;
-  if (isStatement) merchant = `${getAccountInfo(accountId).name} Statement`;
+  if (isStatement) merchant = `${getAccountInfo(cardRule ? cardRule.id : accountId).name} Statement`;
   if (payTarget) merchant = `${getAccountInfo(cardRule.id).name} Bill Payment`;
-  const dateMatch = text.match(/(\d{2})[-/](\d{2})[-/](\d{4})/);
-  const date = dateMatch ? `${dateMatch[3]}-${dateMatch[2]}-${dateMatch[1]}` : new Date().toISOString().slice(0, 10);
-  return { type: isStatement ? 'debit' : (isCredit ? 'credit' : 'debit'), amount, accountId, category: isStatement ? 'Bills & Recharge' : category, merchant, date, payTarget, isStatement };
+  else if (isPaymentReceived && cardRule) merchant = `${getAccountInfo(cardRule.id).name} Payment Received`;
+  let date = localDateStr();
+  const dmy = text.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  const dMonY = text.match(/(\d{1,2})[-\s](Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[-\s,]+(\d{4})/i);
+  if (dmy) {
+    const d = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    if (d.getDate() === Number(dmy[1]) && d.getMonth() === Number(dmy[2]) - 1) date = localDateStr(d);
+  } else if (dMonY) {
+    const months = { jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11 };
+    const d = new Date(Number(dMonY[3]), months[dMonY[2].slice(0,3).toLowerCase()], Number(dMonY[1]));
+    if (d.getDate() === Number(dMonY[1])) date = localDateStr(d);
+  }
+  return { type: isStatement ? 'debit' : (isCredit ? 'credit' : 'debit'), amount, accountId, category: isStatement ? 'Bills & Recharge' : category, merchant, date, payTarget, isStatement, isPaymentReceived };
 }
 
 /* ---------------- Payment History & Car Loan ---------------- */
@@ -1661,79 +1871,244 @@ function txRowHtml(t) {
     <p class="text-[10px] text-slate-500">${escapeHtml(info.name)} • ${escapeHtml(t.date)} • ${escapeHtml(t.category || '')}</p></div>
     <span class="font-bold text-sm ${isCr ? 'text-emerald-600' : 'text-rose-600'} shrink-0">${isCr ? '+' : '-'}${formatINR(t.amount)}</span></div>`;
 }
-function renderHistory() {
-  const el = document.getElementById('histList'); if (!el) return;
-  const all = [...state.transactions].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-  const cr = all.filter(t => t.type === 'credit' && !(t.source === 'Auto' && /bill paid|emi paid/i.test(t.merchant || '')));
-  const db = all.filter(t => t.type === 'debit');
-  document.getElementById('histTotalCredit').textContent = formatINR(cr.reduce((s, t) => s + Number(t.amount || 0), 0));
-  document.getElementById('histTotalDebit').textContent = formatINR(db.reduce((s, t) => s + Number(t.amount || 0), 0));
+function getHistoryList() {
+  const all = [...state.transactions].sort((a, b) => txDateKey(b.date).localeCompare(txDateKey(a.date)));
   const q = state.histSearch.toLowerCase();
   const hp = state.histPeriod;
-  const isAutoLinked = t => t.source === 'Auto' && /bill paid|emi paid/i.test(t.merchant || '');
   const inPeriod = t => !hp || (hp.kind === 'today' ? txDateKey(t.date) === hp.date : (hp.month === 'all' || normalizeMonthKey(t.date) === hp.month));
-  const list = all.filter(t => inPeriod(t) && (state.histType === 'all' || t.type === state.histType) &&
-    !(hp && t.type === 'credit' && isAutoLinked(t)) &&
+  return all.filter(t => inPeriod(t) && (state.histType === 'all' || normTxType(t.type) === state.histType) &&
+    /* Auto-linked credit hamesha bahar — bank debit side pehle se dikhta hai */
+    !isAutoLinkedCredit(t) &&
+    /* KPI se aaye ho to internal bill/EMI debit bhi bahar, taaki total KPI se match kare */
+    !(hp && isInternalPayDebit(t)) &&
     (!q || `${t.merchant} ${t.category} ${getAccountInfo(t.accountId).name}`.toLowerCase().includes(q)));
+}
+function renderHistory() {
+  const el = document.getElementById('histList'); if (!el) return;
+  const all = [...state.transactions];
+  const cr = all.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
+  const db = all.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
+  document.getElementById('histTotalCredit').textContent = formatINR(cr.reduce((s, t) => s + parseAmount(t.amount), 0));
+  document.getElementById('histTotalDebit').textContent = formatINR(db.reduce((s, t) => s + parseAmount(t.amount), 0));
+  const hp = state.histPeriod;
+  const list = getHistoryList();
   const chip = document.getElementById('histFilterChip');
   if (chip) {
     chip.classList.toggle('hidden', !hp);
-    if (hp) chip.querySelector('[data-chip-label]').textContent = `${hp.label} • ${state.histType === 'all' ? 'Credit + Debit' : state.histType === 'credit' ? 'Sirf Credit' : 'Sirf Debit'} • ${formatINR(list.reduce((sum, t) => sum + Number(t.amount || 0), 0))}`;
+    if (hp) chip.querySelector('[data-chip-label]').textContent = `${hp.label} • ${state.histType === 'all' ? 'Credit + Debit' : state.histType === 'credit' ? 'Sirf Credit' : 'Sirf Debit'} • ${formatINR(list.reduce((sum, t) => sum + parseAmount(t.amount), 0))}`;
   }
   document.getElementById('histCount').textContent = hp ? `${list.length} transactions • ${hp.label}` : `${list.length} transactions (saari ek saath)`;
-  el.innerHTML = list.length ? list.map(txRowHtml).join('') : '<p class="py-8 text-center text-sm text-slate-400">Is filter me koi transaction nahi hai.</p>';
+  el.innerHTML = list.length ? list.map(txRowHtml).join('') : '<p class="py-8 text-center text-sm text-slate-500">Is filter me koi transaction nahi hai.</p>';
 }
 function parseDMY(s) {
-  const m = String(s || '').trim().match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
-  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
-  const d = new Date(s); return Number.isNaN(d.getTime()) ? null : d;
+  const str = String(s || '').trim();
+  const m = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})/);
+  if (m) {
+    const day = Number(m[1]), mon = Number(m[2]), yr = Number(m[3]);
+    if (mon < 1 || mon > 12 || day < 1 || day > 31 || yr < 2000 || yr > 2100) return null;
+    const d = new Date(yr, mon - 1, day);
+    /* 31-02-2026 jaisi galat date JS chupke se March bana deta hai — reject karo */
+    if (d.getDate() !== day || d.getMonth() !== mon - 1 || d.getFullYear() !== yr) return null;
+    return d;
+  }
+  const iso = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (iso) {
+    const d = new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    if (d.getDate() !== Number(iso[3]) || d.getMonth() !== Number(iso[2]) - 1) return null;
+    return d;
+  }
+  const d = new Date(str); return Number.isNaN(d.getTime()) ? null : d;
+}
+function carEmiDue(e, emiAmount) {
+  return parseAmount(e && (e.totalAmount ?? e.emiAmount)) || emiAmount || 0;
+}
+/* Pure Car Loan hisab — sync data (emis) ho to usi se, warna summary values (labelled). */
+function computeCarLoan(cl, now = new Date()) {
+  cl = cl || {};
+  const emis = Array.isArray(cl.emis) ? cl.emis : [];
+  const hasSync = emis.length > 0;
+  const totalEmi = Number(cl.totalEmi) || emis.length || 60;
+  const emiAmount = parseAmount(cl.emiAmount) || 12527;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const paidEmis = emis.filter(e => parseAmount(e.payAmount) > 0);
+  /* Partial payment full paid nahi hai */
+  const fullPaid = emis.filter(e => parseAmount(e.payAmount) >= carEmiDue(e, emiAmount) - 0.5 && carEmiDue(e, emiAmount) > 0);
+  const paidCount = hasSync ? fullPaid.length : (cl.paidCount != null ? Number(cl.paidCount) || 0 : 33);
+  const leftCount = Math.max(0, totalEmi - paidCount);
+  const totalPaid = hasSync ? emis.reduce((s, e) => s + parseAmount(e.payAmount), 0)
+    : (cl.totalPaid != null ? parseAmount(cl.totalPaid) : paidEmis.reduce((s, e) => s + parseAmount(e.payAmount), 0));
+  /* Unpaid: saari bachi EMI (partial ka bacha hissa + future). Sheet me kam rows ho
+     to bachi hui EMI count x EMI amount jud jata hai. */
+  let unpaid;
+  if (hasSync) {
+    unpaid = emis.reduce((s, e) => s + Math.max(0, carEmiDue(e, emiAmount) - parseAmount(e.payAmount)), 0);
+    if (emis.length < totalEmi) unpaid += (totalEmi - emis.length) * emiAmount;
+  } else {
+    unpaid = leftCount * emiAmount;
+  }
+  const next = hasSync ? emis.find(e => parseAmount(e.payAmount) < carEmiDue(e, emiAmount) - 0.5) : null;
+  const closed = leftCount === 0 || (hasSync && !next && emis.length >= totalEmi);
+  let nextDate = null, overdueDays = 0, overdueCharge = 0, currentDue = 0, partialPaid = 0;
+  if (!closed) {
+    if (next) {
+      nextDate = parseDMY(next.emiDate);
+      partialPaid = parseAmount(next.payAmount);
+      currentDue = Math.max(0, carEmiDue(next, emiAmount) - partialPaid);
+    } else if (!hasSync) {
+      /* Summary mode: mahine ki 2 tarikh wali agli EMI (purana behaviour, labelled summary) */
+      nextDate = new Date(today.getFullYear(), today.getMonth(), 2);
+      if (nextDate <= today) nextDate = new Date(today.getFullYear(), today.getMonth() + 1, 2);
+      currentDue = emiAmount;
+    }
+    if (nextDate && nextDate < today) {
+      overdueDays = Math.round((today - nextDate) / 86400000);
+      overdueCharge = 1500 + 590 + overdueDays * 25;
+      currentDue += overdueCharge;
+    }
+  }
+  /* Difference = sirf arrears: due date nikal chuki EMI ka bacha hua. Future EMI nahi. */
+  const difference = hasSync
+    ? emis.reduce((s, e) => {
+        const d = parseDMY(e.emiDate);
+        if (!d || d > today) return s;
+        return s + Math.max(0, carEmiDue(e, emiAmount) - parseAmount(e.payAmount));
+      }, 0)
+    : (cl.difference != null ? parseAmount(cl.difference) : null);
+  return { emis, hasSync, totalEmi, emiAmount, paidEmis, paidCount, leftCount, totalPaid, unpaid,
+    next, nextDate, closed, overdueDays, overdueCharge, currentDue, partialPaid, difference, today };
+}
+function carLoanMonthKeyOf(e) {
+  const d = parseDMY(e && e.payDate) || parseDMY(e && e.emiDate);
+  return d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : '';
+}
+/* Month select: us mahine kitna diya, kisne diya, settlement kisne liya.
+   Filter payDate month se, payDate na ho to emiDate month se. */
+function computeCarLoanMonth(cl, monthKey) {
+  const emis = (cl && Array.isArray(cl.emis)) ? cl.emis : [];
+  const emiAmount = parseAmount(cl && cl.emiAmount) || 12527;
+  const rows = emis.filter(e => carLoanMonthKeyOf(e) === monthKey);
+  const totalPaidMonth = rows.reduce((s, e) => s + parseAmount(e.payAmount), 0);
+  const byPayer = {};
+  rows.forEach(e => {
+    const payer = String(e.payBy || '').trim() || 'PayBy nahi likha';
+    byPayer[payer] = (byPayer[payer] || 0) + parseAmount(e.payAmount);
+  });
+  const settledBy = (cl && (cl.settledBy || cl.finalSettledBy || cl.settlementBy)) || '';
+  const leftPay = cl && cl.leftPay != null ? parseAmount(cl.leftPay) : null;
+  return { rows, totalPaidMonth, byPayer, settledBy, leftPay, emiAmount };
 }
 function renderCarLoan() {
   const wrap = document.getElementById('carLoanWrap'); if (!wrap) return;
   const cl = state.carLoan || {};
-  const emis = Array.isArray(cl.emis) ? cl.emis : [];
-  const totalEmi = cl.totalEmi || emis.length || 60;
-  const emiAmount = cl.emiAmount || 12527;
-  const paidEmis = emis.filter(e => Number(e.payAmount) > 0);
-  const paidCount = cl.paidCount != null ? cl.paidCount : (emis.length ? paidEmis.length : 33);
-  const leftCount = cl.leftCount != null ? cl.leftCount : Math.max(0, totalEmi - paidCount);
-  const paidAmount = cl.totalPaid != null ? cl.totalPaid : paidEmis.reduce((s, e) => s + Number(e.payAmount || 0), 0);
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  let next = emis.find(e => !(Number(e.payAmount) > 0));
-  let nextDate = next ? parseDMY(next.emiDate) : null;
-  if (!nextDate) { nextDate = new Date(today.getFullYear(), today.getMonth(), 2); if (nextDate <= today) nextDate = new Date(today.getFullYear(), today.getMonth() + 1, 2); }
-  const nextLabel = nextDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-  const overdueDays = nextDate < today ? Math.round((today - nextDate) / 86400000) : 0;
-  const overdueCharge = overdueDays > 0 ? 1500 + 590 + overdueDays * 25 : 0;
-  const currentDue = emiAmount + overdueCharge;
+  const c = computeCarLoan(cl);
+  const { emis, hasSync, totalEmi, emiAmount, paidEmis, paidCount, leftCount, totalPaid, unpaid,
+    nextDate, closed, overdueDays, overdueCharge, currentDue, partialPaid, difference } = c;
+  const nextLabel = closed ? 'Loan closed — sab EMI paid'
+    : nextDate ? nextDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : 'Due date sync me nahi mili';
   const payers = cl.payers || { Papa: 264027, Pardeep: 75162, Deepak: 89054 };
   const last6 = [...paidEmis].slice(-6).reverse();
-  const diff = cl.difference != null ? cl.difference : (emis.length ? emis.reduce((s, e) => s + (Number(e.totalAmount || e.emiAmount || 0) - Number(e.payAmount || 0)), 0) : null);
+  const sourceNote = hasSync ? 'Sheet sync data se hisab' : 'Summary values — Sheet sync baki hai';
+
+  /* Month picker options: emis ke payDate/emiDate months, latest pehle */
+  const monthKeys = [...new Set(emis.map(carLoanMonthKeyOf).filter(Boolean))].sort().reverse();
+  if (!state.carLoanMonth || (monthKeys.length && !monthKeys.includes(state.carLoanMonth))) {
+    state.carLoanMonth = monthKeys[0] || getCurrentMonthKey();
+  }
+  const selMonth = state.carLoanMonth;
+  const monthLabel = getMonthDisplayLabel(selMonth);
+  const m = computeCarLoanMonth(cl, selMonth);
+  const monthOptions = (monthKeys.length ? monthKeys : [selMonth])
+    .map(mk => `<option value="${mk}" ${mk === selMonth ? 'selected' : ''}>${getMonthDisplayLabel(mk)}</option>`).join('');
+  const payerRows = Object.entries(m.byPayer).sort((a, b) => b[1] - a[1]);
+  const monthHtml = `
+    <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 class="text-sm font-bold text-slate-900">Month-wise Payment</h3>
+          <p class="text-[11px] text-slate-600">Month chuno — kitna diya, kisne diya, settlement kisne liya</p>
+        </div>
+        <label class="flex items-center gap-2 text-xs font-semibold text-slate-700">Month
+          <select id="carLoanMonthSelect" aria-label="Car loan month" class="bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-slate-800" ${hasSync ? '' : 'disabled'}>
+            ${monthOptions}
+          </select>
+        </label>
+      </div>
+      ${!hasSync ? `<p class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">Sheet se Car Loan sync pending hai — month-wise rows sync ke baad dikhengi. Abhi koi row invent nahi ki gayi hai.</p>` : `
+      <div class="grid grid-cols-2 gap-3">
+        <div class="glass-inner rounded-2xl p-3.5 text-center">
+          <p class="text-[11px] font-semibold text-slate-600">${monthLabel} me total diya</p>
+          <p class="text-xl font-extrabold text-emerald-700 mt-0.5">${formatINR(m.totalPaidMonth)}</p>
+          <p class="text-[10px] text-slate-500">${m.rows.length} EMI row${m.rows.length === 1 ? '' : 's'}</p>
+        </div>
+        <div class="glass-inner rounded-2xl p-3.5 text-center">
+          <p class="text-[11px] font-semibold text-slate-600">Final settlement kisne liya</p>
+          <p class="text-base font-extrabold text-indigo-700 mt-1 truncate">${escapeHtml(m.settledBy || cl.settledBy || 'Sync me nahi mila')}</p>
+          <p class="text-[10px] text-slate-500">${m.leftPay != null ? 'Left pay: ' + formatINR(m.leftPay) : 'Left pay sync me nahi mila'}</p>
+        </div>
+      </div>
+      ${payerRows.length ? `<div class="space-y-1.5">
+        <p class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Kisne kitna diya — ${monthLabel}</p>
+        ${payerRows.map(([name, amt]) => `<div class="flex items-center justify-between text-xs bg-slate-50 rounded-xl px-3 py-2">
+          <span class="font-semibold text-slate-800">${escapeHtml(name)}</span>
+          <span class="font-bold text-emerald-700">${formatINR(amt)}</span></div>`).join('')}
+      </div>` : ''}
+      ${m.rows.length ? `<div class="divide-y divide-slate-100">
+        ${m.rows.map(e => {
+          const due = carEmiDue(e, emiAmount), pay = parseAmount(e.payAmount);
+          const rowSettled = e.settledBy || e.finalSettledBy || e.settlementBy || '';
+          const rowLeft = e.leftPay != null ? parseAmount(e.leftPay) : null;
+          return `<div class="py-2.5 flex justify-between gap-2 text-xs">
+            <div class="min-w-0"><p class="font-bold text-slate-900">${escapeHtml(e.installment || '')} EMI${pay > 0 && pay < due - 0.5 ? ' <span class="text-amber-700">(Partial)</span>' : ''}</p>
+            <p class="text-[10px] text-slate-600">EMI ${escapeHtml(e.emiDate || '-')} • Pay ${escapeHtml(e.payDate || '-')} • By <strong>${escapeHtml(e.payBy || '-')}</strong>${rowSettled ? ` • Settlement: <strong>${escapeHtml(rowSettled)}</strong>` : ''}${rowLeft != null ? ` • Left pay ${formatINR(rowLeft)}` : ''}</p></div>
+            <div class="text-right shrink-0"><p class="font-bold text-emerald-700">${formatINR(pay)}</p>
+            <p class="text-[10px] text-slate-500">Total ${formatINR(due)}${due - pay > 0.5 ? ` • Baki ${formatINR(due - pay)}` : ''}</p></div></div>`;
+        }).join('')}
+      </div>` : `<p class="text-xs text-slate-600 bg-slate-50 rounded-xl px-3 py-2.5">${monthLabel} me koi payment row nahi mili.</p>`}
+      `}
+    </div>`;
+
   wrap.innerHTML = `
     <div class="bg-gradient-to-br from-indigo-600 to-violet-700 text-white rounded-3xl p-5 sm:p-6 shadow-lg space-y-4">
       <div class="flex flex-wrap justify-between gap-3">
-        <div><p class="text-[11px] uppercase tracking-wide text-indigo-200">Car Loan ${cl.vehicle ? '• ' + escapeHtml(cl.vehicle) : ''}</p>
-        <h2 class="text-2xl font-extrabold mt-1">${formatINR(currentDue)}</h2>
-        <p class="text-xs text-indigo-100">Current EMI • Due ${nextLabel}${overdueDays ? ` • <strong class="text-rose-200">OVERDUE ${overdueDays}d, bounce+penalty+ECS ${formatINR(overdueCharge)} juda hai</strong>` : ' • Abhi paid hai, next EMI ye hai'}</p></div>
-        <div class="text-right"><p class="text-[11px] text-indigo-200">EMI Paid / Left</p><p class="text-xl font-extrabold">${paidCount} / ${leftCount}</p><p class="text-[11px] text-indigo-100">Total ${totalEmi} EMI</p></div>
+        <div><p class="text-[11px] uppercase tracking-wide text-indigo-100">Car Loan ${cl.vehicle ? '• ' + escapeHtml(cl.vehicle) : ''}</p>
+        <h2 class="text-2xl font-extrabold mt-1">${closed ? '🎉 Loan Closed' : formatINR(currentDue)}</h2>
+        <p class="text-xs text-indigo-50">${closed ? 'Sab EMI paid ho gayi — koi next EMI nahi hai.' : `Current EMI${partialPaid > 0 ? ` (partial ${formatINR(partialPaid)} paid, baki)` : ''} • Due ${nextLabel}${overdueDays ? ` • <strong class="text-rose-100">OVERDUE ${overdueDays}d, bounce+penalty+ECS ${formatINR(overdueCharge)} juda hai</strong>` : ''}`}</p>
+        <p class="text-[10px] text-indigo-200 mt-0.5">${sourceNote}</p></div>
+        <div class="text-right"><p class="text-[11px] text-indigo-100">EMI Paid / Left</p><p class="text-xl font-extrabold">${paidCount} / ${leftCount}</p><p class="text-[11px] text-indigo-50">Total ${totalEmi} EMI</p></div>
       </div>
-      <div class="w-full h-2 bg-white/20 rounded-full overflow-hidden"><div class="h-full bg-white rounded-full transition-all" style="width:${totalEmi ? Math.round(paidCount / totalEmi * 100) : 0}%"></div></div>
+      <div class="w-full h-2 bg-white/25 rounded-full overflow-hidden"><div class="h-full bg-white rounded-full transition-all" style="width:${totalEmi ? Math.min(100, Math.round(paidCount / totalEmi * 100)) : 0}%"></div></div>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-        ${[['EMI Amount', formatINR(emiAmount)], ['Paid Amount', formatINR(paidAmount)], ['Difference', diff == null ? 'Sync ke baad' : formatINR(diff)], ['Settled By', cl.settledBy || 'Papa / Pardeep / Deepak']].map(([k, v]) => `<div class="bg-white/15 rounded-2xl p-2.5"><p class="text-[10px] text-indigo-100">${k}</p><p class="text-sm font-bold truncate">${v}</p></div>`).join('')}
+        ${[['EMI Amount', formatINR(emiAmount)], ['Difference (Arrears)', difference == null ? 'Sync ke baad' : formatINR(difference)], ['Settled By', cl.settledBy || 'Papa / Pardeep / Deepak'], ['Left Pay', cl.leftPay != null ? formatINR(cl.leftPay) : 'Sync ke baad']].map(([k, v]) => `<div class="bg-white/15 rounded-2xl p-2.5"><p class="text-[10px] text-indigo-50">${k}</p><p class="text-sm font-bold truncate">${escapeHtml(String(v))}</p></div>`).join('')}
       </div>
     </div>
+    <div class="grid grid-cols-2 gap-3">
+      <div class="bg-emerald-600 text-white rounded-3xl p-4 sm:p-5 shadow-md text-center">
+        <p class="text-[11px] font-semibold uppercase tracking-wide text-emerald-50">Total Paid</p>
+        <p class="text-2xl sm:text-3xl font-extrabold mt-1">${formatINR(totalPaid)}</p>
+        <p class="text-[10px] text-emerald-50 mt-0.5">${paidCount} EMI full paid • ${hasSync ? 'sync data se' : 'summary se'}</p>
+      </div>
+      <div class="bg-rose-600 text-white rounded-3xl p-4 sm:p-5 shadow-md text-center">
+        <p class="text-[11px] font-semibold uppercase tracking-wide text-rose-50">Unpaid / Baki</p>
+        <p class="text-2xl sm:text-3xl font-extrabold mt-1">${formatINR(unpaid)}</p>
+        <p class="text-[10px] text-rose-50 mt-0.5">${leftCount} EMI baki${difference ? ` • arrears ${formatINR(difference)}` : ''} • ${hasSync ? 'sync data se' : 'summary estimate'}</p>
+      </div>
+    </div>
+    ${monthHtml}
     <div class="grid grid-cols-3 gap-3">
-      ${['Pardeep', 'Papa', 'Deepak'].map(n => `<div class="bg-white rounded-2xl p-4 card-shadow text-center"><p class="text-[11px] font-semibold text-slate-500">${n}</p><p class="text-lg font-extrabold text-slate-900 mt-1">${formatINR(payers[n] || 0)}</p><p class="text-[10px] text-slate-500">total diya</p></div>`).join('')}
+      ${['Pardeep', 'Papa', 'Deepak'].map(n => `<div class="bg-white rounded-2xl p-4 card-shadow text-center"><p class="text-[11px] font-semibold text-slate-600">${n}</p><p class="text-lg font-extrabold text-slate-900 mt-1">${formatINR(payers[n] || 0)}</p><p class="text-[10px] text-slate-500">total diya${hasSync ? '' : ' (summary)'}</p></div>`).join('')}
     </div>
     <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow">
       <h3 class="text-sm font-bold text-slate-900 mb-1">Payment History — Last 6 EMI</h3>
-      <p class="text-[11px] text-slate-500 mb-2">Pay Date • Pay By • Pay Amount</p>
-      ${last6.length ? `<div class="divide-y divide-slate-100">${last6.map(e => `<div class="py-2.5 flex justify-between gap-2 text-xs">
-        <div><p class="font-bold text-slate-900">${escapeHtml(e.installment || '')} EMI</p><p class="text-[10px] text-slate-500">EMI ${escapeHtml(e.emiDate || '')} • Pay ${escapeHtml(e.payDate || '-')} • By ${escapeHtml(e.payBy || '-')}</p></div>
-        <div class="text-right"><p class="font-bold text-emerald-700">${formatINR(e.payAmount)}</p><p class="text-[10px] text-slate-500">Total ${formatINR(e.totalAmount || e.emiAmount)}${Number(e.bounce || 0) + Number(e.penalty || 0) + Number(e.ecs || 0) > 0 ? ` • Charges ${formatINR(Number(e.bounce || 0) + Number(e.penalty || 0) + Number(e.ecs || 0))}` : ''}</p></div></div>`).join('')}</div>`
-      : '<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">Sheet se Car Loan data sync hone ke baad last 6 EMI yahan dikhengi. Apps Script update + redeploy baki hai — tab tak upar wala summary sheet ke hisab se hai, koi data delete nahi hua.</p>'}
+      <p class="text-[11px] text-slate-600 mb-2">Pay Date • Pay By • Pay Amount</p>
+      ${last6.length ? `<div class="divide-y divide-slate-100">${last6.map(e => { const due = carEmiDue(e, emiAmount), pay = parseAmount(e.payAmount); return `<div class="py-2.5 flex justify-between gap-2 text-xs">
+        <div><p class="font-bold text-slate-900">${escapeHtml(e.installment || '')} EMI${pay < due - 0.5 ? ' <span class="text-amber-700">(Partial)</span>' : ''}</p><p class="text-[10px] text-slate-600">EMI ${escapeHtml(e.emiDate || '')} • Pay ${escapeHtml(e.payDate || '-')} • By ${escapeHtml(e.payBy || '-')}</p></div>
+        <div class="text-right"><p class="font-bold text-emerald-700">${formatINR(pay)}</p><p class="text-[10px] text-slate-500">Total ${formatINR(due)}${Number(e.bounce || 0) + Number(e.penalty || 0) + Number(e.ecs || 0) > 0 ? ` • Charges ${formatINR(Number(e.bounce || 0) + Number(e.penalty || 0) + Number(e.ecs || 0))}` : ''}</p></div></div>`; }).join('')}</div>`
+      : '<p class="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2.5">Sheet se Car Loan data sync hone ke baad last 6 EMI yahan dikhengi. Apps Script update + redeploy baki hai — tab tak upar wala summary sheet ke hisab se hai, koi data delete nahi hua.</p>'}
     </div>`;
-  lucide.createIcons();
+  const monthSel = document.getElementById('carLoanMonthSelect');
+  if (monthSel) monthSel.addEventListener('change', e => { state.carLoanMonth = e.target.value; renderCarLoan(); });
+  window.lucide?.createIcons();
 }
 
 /* ---------------- Tab Persistence & Modals ---------------- */
@@ -1754,14 +2129,16 @@ function switchTab(tabId) {
   });
   document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
     const a = btn.dataset.tab === safeTab;
-    btn.className = `mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${a ? 'text-indigo-600' : 'text-slate-500'}`;
+    btn.className = `mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5 ${a ? 'text-indigo-600' : 'text-slate-600'}`;
+    btn.setAttribute('aria-current', a ? 'page' : 'false');
   });
+  window.scrollTo({ top: 0, behavior: 'auto' });
   if (safeTab === 'overview') renderOverview();
   if (safeTab === 'accounts') renderAccounts();
   if (safeTab === 'loans') renderLoans();
   if (safeTab === 'history') renderHistory();
   if (safeTab === 'carloan') renderCarLoan();
-  lucide.createIcons();
+  window.lucide?.createIcons();
 }
 
 function updateAvailPreview() {
@@ -1849,7 +2226,7 @@ function downloadFile(content, filename, mime) {
 document.addEventListener('DOMContentLoaded', () => {
   loadState();
   populateDropdowns();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateStr();
   document.getElementById('pDate').value = today;
   document.getElementById('mDate').value = today;
 
@@ -1898,12 +2275,13 @@ document.addEventListener('DOMContentLoaded', () => {
     renderOverview();
   }));
   document.querySelectorAll('[data-today-filter]').forEach(btn => btn.addEventListener('click', () => {
-    openHistoryFiltered({ kind: 'today', date: new Date().toLocaleDateString('en-CA'), label: 'Aaj' }, btn.dataset.todayFilter);
+    openHistoryFiltered({ kind: 'today', date: localDateStr(), label: 'Aaj' }, btn.dataset.todayFilter);
   }));
   const clearHist = document.getElementById('clearHistFilter');
   if (clearHist) clearHist.addEventListener('click', () => {
-    state.histPeriod = null; state.histType = 'all';
+    state.histPeriod = null; state.histType = 'all'; state.histSearch = '';
     document.getElementById('histType').value = 'all';
+    const hs = document.getElementById('histSearch'); if (hs) hs.value = '';
     renderHistory();
   });
 
@@ -1916,7 +2294,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (e.target.closest('#closeEmiDetailBtn')) {
       state.activeUpcomingEmiId = null;
       renderUpcomingEmisCard();
-      lucide.createIcons();
+      window.lucide?.createIcons();
       return;
     }
     const emiRow = e.target.closest('[data-emi-detail]');
@@ -1924,7 +2302,7 @@ document.addEventListener('DOMContentLoaded', () => {
       const id = emiRow.dataset.emiDetail;
       state.activeUpcomingEmiId = state.activeUpcomingEmiId === id ? null : id;
       renderUpcomingEmisCard();
-      lucide.createIcons();
+      window.lucide?.createIcons();
       return;
     }
     const emiEditLoan = e.target.closest('[data-emi-edit-loan]');
@@ -1952,7 +2330,7 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('mAmount').value = payEmiBtn.dataset.payEmiAmt || '';
       document.getElementById('mMerchant').value = `EMI Paid — ${payEmiBtn.dataset.payEmiName || ''}`.trim();
       document.getElementById('mCategory').value = 'EMI & Loan';
-      document.getElementById('mDate').value = new Date().toISOString().slice(0, 10);
+      document.getElementById('mDate').value = localDateStr();
       if (state.banks.length) document.getElementById('mAccount').value = state.banks[0].id;
       document.getElementById('mPayTarget').value = payEmiBtn.dataset.payEmiTarget;
       togglePayTargetVisibility();
@@ -2123,7 +2501,7 @@ document.addEventListener('DOMContentLoaded', () => {
             type: diff > 0 ? 'credit' : 'debit',
             amount: Math.abs(diff),
             accountId: b.id,
-            date: new Date().toISOString().slice(0, 10),
+            date: localDateStr(),
             merchant: 'Manual Bank Balance Update',
             category: 'Manual Adjustment',
             source: 'Manual Update',
@@ -2249,7 +2627,8 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('closeAddModalBtn').addEventListener('click', () => { addModal.classList.add('hidden'); addModal.classList.remove('flex'); });
   document.getElementById('modalForm').addEventListener('submit', e => {
     e.preventDefault();
-    const payTarget = (document.getElementById('mPayTarget') && document.getElementById('mPayTarget').value) || '';
+    const payTarget = document.getElementById('mType').value === 'debit'
+      ? ((document.getElementById('mPayTarget') && document.getElementById('mPayTarget').value) || '') : '';
     const newTx = {
       id: 'tx_' + Date.now(),
       type: document.getElementById('mType').value,
@@ -2283,7 +2662,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     saveState(); renderOverview(); renderAccounts(); renderLoans(); populatePayTargetDropdown();
     document.getElementById('modalForm').reset();
-    document.getElementById('mDate').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('mDate').value = localDateStr();
     addModal.classList.add('hidden'); addModal.classList.remove('flex');
     pushTxToSheet(newTx);
     if (linkedCreditTx) pushTxToSheet(linkedCreditTx);
@@ -2296,6 +2675,7 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('parseSmsBtn').addEventListener('click', () => {
     const txt = document.getElementById('smsInput').value.trim(); if (!txt) return;
     const p = parseSmsText(txt);
+    state.lastParseIsStatement = !!p.isStatement;
     document.getElementById('pType').value = p.type;
     document.getElementById('pAmount').value = p.amount;
     document.getElementById('pAccount').value = p.accountId;
@@ -2304,7 +2684,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('pCategory').value = p.category;
     populatePayTargetDropdown();
     const pw = document.getElementById('pPayTargetWrap');
-    if (pw) pw.classList.toggle('hidden', !(p.payTarget || p.type === 'debit'));
+    if (pw) pw.classList.toggle('hidden', p.type !== 'debit' || p.isStatement);
     const ps = document.getElementById('pPayTarget'); if (ps) ps.value = p.payTarget || '';
     const warn = document.getElementById('parseWarn');
     if (warn) {
@@ -2313,18 +2693,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     showToast(p.isStatement ? 'Statement mila — payment entry nahi hai!' : (p.payTarget ? 'Card payment mila — bank debit + card due link ho gaya.' : 'Parsed! Check & Save.'));
   });
-  document.getElementById('clearSmsBtn').addEventListener('click', () => { document.getElementById('smsInput').value = ''; });
+  document.getElementById('clearSmsBtn').addEventListener('click', () => { document.getElementById('smsInput').value = ''; state.lastParseIsStatement = false; });
+  document.getElementById('smsInput').addEventListener('input', () => { state.lastParseIsStatement = false; });
   document.getElementById('parsedForm').addEventListener('submit', e => {
     e.preventDefault();
+    if (state.lastParseIsStatement) {
+      showToast('Ye STATEMENT hai, payment nahi — entry save nahi hogi. Bill pay karne par debit SMS parse karo.');
+      return;
+    }
+    const pType = document.getElementById('pType').value;
     const newTx = {
       id: 'tx_' + Date.now(),
-      type: document.getElementById('pType').value,
+      type: pType,
       amount: parseFloat(document.getElementById('pAmount').value) || 0,
       accountId: document.getElementById('pAccount').value,
       date: document.getElementById('pDate').value,
       merchant: document.getElementById('pMerchant').value.trim(),
       category: document.getElementById('pCategory').value,
-      payTarget: (document.getElementById('pPayTarget') && document.getElementById('pPayTarget').value) || undefined,
+      payTarget: (pType === 'debit' && document.getElementById('pPayTarget') && document.getElementById('pPayTarget').value) || undefined,
       source: 'SMS'
     };
     const balChanged = applyTxToBalances(newTx, 1);
@@ -2345,6 +2731,39 @@ document.addEventListener('DOMContentLoaded', () => {
     showToast(balChanged ? 'Saved & balance/limit updated!' : 'Entry saved & synced to Sheet!');
   });
 
+
+  // Dark mode toggle (preference device par save)
+  const themeBtn = document.getElementById('themeToggleBtn');
+  const paintThemeBtn = () => {
+    if (!themeBtn) return;
+    const dark = document.documentElement.classList.contains('dark');
+    themeBtn.innerHTML = `<i data-lucide="${dark ? 'sun' : 'moon'}" class="w-4 h-4"></i>`;
+    themeBtn.setAttribute('aria-label', dark ? 'Light mode karo' : 'Dark mode karo');
+    window.lucide?.createIcons();
+  };
+  if (themeBtn) themeBtn.addEventListener('click', () => {
+    const dark = document.documentElement.classList.toggle('dark');
+    try { localStorage.setItem('mymoney_theme_v1', dark ? 'dark' : 'light'); } catch (e) {}
+    paintThemeBtn();
+  });
+  paintThemeBtn();
+
+  // Due alerts banner click -> sahi tab
+  const alertsBox = document.getElementById('dueAlertsBanner');
+  if (alertsBox) alertsBox.addEventListener('click', e => {
+    const b = e.target.closest('[data-alert-tab]');
+    if (b) switchTab(b.dataset.alertTab);
+  });
+
+  // Payment History CSV (jo filter laga hai wahi export)
+  const histCsvBtn = document.getElementById('exportHistCsvBtn');
+  if (histCsvBtn) histCsvBtn.addEventListener('click', () => {
+    const rows = [['Date', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source']];
+    getHistoryList().forEach(t => rows.push([t.date, normTxType(t.type), t.amount, getAccountInfo(t.accountId).name, t.merchant, t.category, t.source || 'Manual']));
+    downloadFile(rows.map(r => r.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_payment_history.csv', 'text/csv');
+    showToast(`History CSV download ho gaya (${rows.length - 1} rows).`);
+  });
+
   // Export / Import
   document.getElementById('exportCsvBtn').addEventListener('click', () => {
     const rows = [['Date', 'Type', 'Amount', 'Account', 'Merchant', 'Category', 'Source']];
@@ -2352,7 +2771,7 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadFile(rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_expenses.csv', 'text/csv');
   });
   document.getElementById('exportJsonBtn').addEventListener('click', () => {
-    downloadFile(JSON.stringify({ sliceLimit: state.sliceLimit, banks: state.banks, cards: state.cards, loans: state.loans, transactions: state.transactions }, null, 2), 'mymoney_backup.json', 'application/json');
+    downloadFile(JSON.stringify({ sliceLimit: state.sliceLimit, banks: state.banks, cards: state.cards, loans: state.loans, transactions: state.transactions, carLoan: state.carLoan }, null, 2), 'mymoney_backup.json', 'application/json');
   });
   document.getElementById('importJsonInput').addEventListener('change', e => {
     const f = e.target.files[0]; if (!f) return;
@@ -2360,12 +2779,14 @@ document.addEventListener('DOMContentLoaded', () => {
     r.onload = ev => {
       try {
         const d = JSON.parse(ev.target.result);
-        if (d.banks) state.banks = d.banks;
-        if (d.cards) state.cards = d.cards;
-        if (d.loans) state.loans = d.loans;
-        if (d.sliceLimit) state.sliceLimit = d.sliceLimit;
-        if (d.transactions) state.transactions = d.transactions;
-        saveState(); renderOverview(); renderAccounts(); renderLoans(); pushStateToSheet();
+        if (!d || typeof d !== 'object') throw new Error('bad backup');
+        if (Array.isArray(d.banks)) state.banks = d.banks;
+        if (Array.isArray(d.cards)) state.cards = d.cards;
+        if (Array.isArray(d.loans)) state.loans = d.loans;
+        if (Number(d.sliceLimit) > 0) state.sliceLimit = Number(d.sliceLimit);
+        if (Array.isArray(d.transactions)) state.transactions = d.transactions;
+        if (d.carLoan) state.carLoan = d.carLoan;
+        saveState(); populateDropdowns(); renderOverview(); renderAccounts(); renderLoans(); renderHistory(); renderCarLoan(); pushStateToSheet();
         showToast('Backup restored & synced!');
       } catch (err) { showToast('Invalid JSON file'); }
     };

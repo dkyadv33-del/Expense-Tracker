@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>MyMoney • Live Expense, Cards & Slice Tracker</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -18,9 +18,10 @@
       }
     };
   </script>
+  <script>try{if(localStorage.getItem('mymoney_theme_v1')==='dark')document.documentElement.classList.add('dark');}catch(e){}</script>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body class="text-slate-900 min-h-screen pb-24 md:pb-10">
+<body class="text-slate-900 min-h-screen pb-24 xl:pb-10">
 
   <!-- Header -->
   <header class="sticky top-0 z-30 glass-nav border-b border-slate-200/80">
@@ -36,7 +37,7 @@
       </div>
 
       <!-- Desktop Nav -->
-      <nav class="hidden md:flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl">
+      <nav class="hidden xl:flex items-center gap-1 bg-slate-100/90 p-1 rounded-xl" aria-label="Main">
         <button data-tab="overview" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
           <i data-lucide="layout-dashboard" class="w-4 h-4"></i> Overview
         </button>
@@ -58,15 +59,16 @@
       </nav>
 
       <div class="flex items-center gap-2 shrink-0">
-        <button id="openCalcBtn" class="bg-violet-50 hover:bg-violet-100 active:scale-95 text-violet-700 text-sm font-semibold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all" title="GST, EMI & MAD Calculator">
+        <button id="themeToggleBtn" type="button" aria-label="Dark mode karo" class="bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-sm font-semibold px-3 py-2 rounded-xl flex items-center transition-all"><i data-lucide="moon" class="w-4 h-4"></i></button>
+        <button id="openCalcBtn" aria-label="GST, EMI and minimum due calculator" class="bg-violet-50 hover:bg-violet-100 active:scale-95 text-violet-700 text-sm font-semibold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all" title="GST, EMI & MAD Calculator">
           <i data-lucide="calculator" class="w-4 h-4"></i>
           <span class="hidden sm:inline">GST/EMI</span>
         </button>
-        <button id="syncSheetBtn" class="bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-sm font-semibold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all" title="Sync from Google Sheet">
+        <button id="syncSheetBtn" aria-label="Sync from Google Sheet" class="bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 text-sm font-semibold px-3 py-2 rounded-xl flex items-center gap-1.5 transition-all" title="Sync from Google Sheet">
           <i data-lucide="refresh-cw" class="w-4 h-4"></i>
           <span class="hidden sm:inline">Sync</span>
         </button>
-        <button id="openAddModalBtn" class="bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-sm font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all">
+        <button id="openAddModalBtn" aria-label="Add entry" class="bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white text-sm font-semibold px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow-sm transition-all">
           <i data-lucide="plus" class="w-4 h-4"></i>
           <span class="hidden sm:inline">Add Entry</span>
         </button>
@@ -92,6 +94,8 @@
         </select>
       </div>
 
+      <div id="dueAlertsBanner" class="hidden"></div>
+
       <!-- KPI Totals (always fixed at top — click any card for breakdown) -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <button type="button" data-kpi="bank" class="kpi-card text-left w-full bg-white rounded-2xl p-4 card-shadow">
@@ -114,7 +118,7 @@
 
         <button type="button" data-kpi="debit" class="kpi-card text-left w-full bg-white rounded-2xl p-4 card-shadow">
           <div class="flex items-center justify-between mb-1.5">
-            <span class="text-xs font-semibold text-slate-500">Total Debit (Month)</span>
+            <span class="text-xs font-semibold text-slate-600">Total Debit / Expense (Month)</span>
             <span class="w-7 h-7 rounded-lg bg-rose-50 text-rose-600 flex items-center justify-center"><i data-lucide="arrow-up-right" class="w-4 h-4"></i></span>
           </div>
           <p id="kpiDebits" class="text-xl sm:text-2xl font-extrabold tracking-tight text-rose-600">₹0</p>
@@ -132,23 +136,25 @@
       </div>
 
       <!-- Today + Loan/EMI Paid row -->
-      <div class="grid grid-cols-3 gap-3 sm:gap-4">
+      <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4">
         <button type="button" data-today-filter="credit" class="text-left w-full bg-white rounded-2xl p-3.5 card-shadow active:scale-[0.98] transition-transform">
           <p class="text-[11px] font-semibold text-slate-500">Today Credit</p>
           <p id="kpiTodayCredit" class="text-lg sm:text-xl font-extrabold text-emerald-600 mt-0.5">₹0</p>
           <p id="kpiTodayCreditMeta" class="text-[10px] text-slate-500">0 entry</p>
         </button>
         <button type="button" data-today-filter="debit" class="text-left w-full bg-white rounded-2xl p-3.5 card-shadow active:scale-[0.98] transition-transform">
-          <p class="text-[11px] font-semibold text-slate-500">Today Debit</p>
+          <p class="text-[11px] font-semibold text-slate-600">Today Debit / Expense</p>
           <p id="kpiTodayDebit" class="text-lg sm:text-xl font-extrabold text-rose-600 mt-0.5">₹0</p>
           <p id="kpiTodayDebitMeta" class="text-[10px] text-slate-500">0 entry</p>
         </button>
-        <div class="bg-white rounded-2xl p-3.5 card-shadow">
-          <p class="text-[11px] font-semibold text-slate-500">Loan + EMI Paid (Month)</p>
+        <div class="bg-white rounded-2xl p-3.5 card-shadow col-span-2 sm:col-span-1">
+          <p class="text-[11px] font-semibold text-slate-600">Bill + Loan/EMI Paid (Month)</p>
           <p id="kpiLoanEmiPaid" class="text-lg sm:text-xl font-extrabold text-violet-700 mt-0.5">₹0</p>
           <p id="kpiLoanEmiPaidMeta" class="text-[10px] text-slate-500">0 payment</p>
         </div>
       </div>
+
+      <div id="monthlyChartCard" class="bg-white rounded-2xl p-4 sm:p-5 card-shadow"></div>
 
       <!-- Clickable KPI Breakdown Drawer -->
       <div id="kpiBreakdownPanel" class="hidden"></div>
@@ -298,15 +304,16 @@
     <!-- ==================== PAYMENT HISTORY ==================== -->
     <section id="tab-history" class="tab-panel hidden space-y-4">
       <div class="grid grid-cols-2 gap-3">
-        <div class="bg-white rounded-2xl p-4 card-shadow"><p class="text-[11px] font-semibold text-slate-500">Total Credit (All Time)</p><p id="histTotalCredit" class="text-xl font-extrabold text-emerald-600 mt-1">₹0</p></div>
-        <div class="bg-white rounded-2xl p-4 card-shadow"><p class="text-[11px] font-semibold text-slate-500">Total Debit (All Time)</p><p id="histTotalDebit" class="text-xl font-extrabold text-rose-600 mt-1">₹0</p></div>
+        <div class="bg-white rounded-2xl p-4 card-shadow"><p class="text-[11px] font-semibold text-slate-600">Total Credit (All Time)</p><p id="histTotalCredit" class="text-xl font-extrabold text-emerald-600 mt-1">₹0</p></div>
+        <div class="bg-white rounded-2xl p-4 card-shadow"><p class="text-[11px] font-semibold text-slate-600">Total Debit / Expense (All Time, bill/EMI transfer excluded)</p><p id="histTotalDebit" class="text-xl font-extrabold text-rose-600 mt-1">₹0</p></div>
       </div>
       <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div><h2 class="text-sm font-bold text-slate-900">Payment History</h2><p id="histCount" class="text-xs text-slate-500">0 transactions</p></div>
           <div class="flex gap-2 w-full sm:w-auto">
             <input id="histSearch" type="text" placeholder="Search..." class="flex-1 sm:w-52 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl" />
-            <select id="histType" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium"><option value="all">All</option><option value="credit">Credit</option><option value="debit">Debit</option></select>
+            <select id="histType" aria-label="History type filter" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium"><option value="all">All</option><option value="credit">Credit</option><option value="debit">Debit</option></select>
+            <button type="button" id="exportHistCsvBtn" aria-label="Export payment history CSV" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1 shrink-0"><i data-lucide="download" class="w-3.5 h-3.5"></i> CSV</button>
           </div>
         </div>
         <div id="histFilterChip" class="hidden mb-3 flex items-center justify-between gap-2 bg-indigo-50 border border-indigo-200 rounded-full pl-3.5 pr-1.5 py-1.5">
@@ -434,35 +441,35 @@
   </main>
 
   <!-- Mobile Bottom Nav -->
-  <nav class="md:hidden fixed bottom-0 inset-x-0 z-30 glass-nav border-t border-slate-200 px-2 pb-safe">
+  <nav class="xl:hidden fixed bottom-0 inset-x-0 z-30 glass-nav border-t border-slate-200 px-1 pb-safe" aria-label="Main">
     <div class="grid grid-cols-6 h-16">
-      <button data-tab="overview" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
-        <i data-lucide="layout-dashboard" class="w-5 h-5"></i><span>Overview</span>
+      <button data-tab="overview" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="layout-dashboard" class="w-5 h-5"></i><span class="truncate w-full text-center">Home</span>
       </button>
-      <button data-tab="accounts" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
-        <i data-lucide="credit-card" class="w-5 h-5"></i><span>Cards</span>
+      <button data-tab="accounts" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="credit-card" class="w-5 h-5"></i><span class="truncate w-full text-center">Cards</span>
       </button>
-      <button data-tab="loans" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
-        <i data-lucide="badge-indian-rupee" class="w-5 h-5"></i><span>Slice/EMI</span>
+      <button data-tab="loans" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="badge-indian-rupee" class="w-5 h-5"></i><span class="truncate w-full text-center">EMI</span>
       </button>
-      <button data-tab="history" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium">
-        <i data-lucide="history" class="w-5 h-5"></i><span>History</span>
+      <button data-tab="history" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="history" class="w-5 h-5"></i><span class="truncate w-full text-center">History</span>
       </button>
-      <button data-tab="carloan" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium">
-        <i data-lucide="car" class="w-5 h-5"></i><span>Car Loan</span>
+      <button data-tab="carloan" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="car" class="w-5 h-5"></i><span class="truncate w-full text-center">Car</span>
       </button>
-      <button data-tab="parser" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium">
-        <i data-lucide="message-square-text" class="w-5 h-5"></i><span>SMS/Mail</span>
+      <button data-tab="parser" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="message-square-text" class="w-5 h-5"></i><span class="truncate w-full text-center">SMS</span>
       </button>
     </div>
   </nav>
 
   <!-- Add Transaction Modal -->
   <div id="addModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <h3 class="text-base font-bold text-slate-900">Add Credit / Debit Entry</h3>
-        <button id="closeAddModalBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+        <button id="closeAddModalBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
       </div>
       <form id="modalForm" class="space-y-3">
         <div class="grid grid-cols-2 gap-3">
@@ -526,7 +533,7 @@
     <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <h3 id="editAccTitle" class="text-base font-bold text-slate-900">Edit Account</h3>
-        <button id="closeEditAccBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+        <button id="closeEditAccBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
       </div>
       <form id="editAccForm" class="space-y-3">
         <input type="hidden" id="eaId" />
@@ -603,10 +610,10 @@
 
   <!-- Add / Edit Loan or Slice Borrow Modal -->
   <div id="loanModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
-    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto">
       <div class="flex items-center justify-between">
         <h3 id="loanModalTitle" class="text-base font-bold text-slate-900">Add Borrow / Loan / EMI</h3>
-        <button id="closeLoanModalBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+        <button id="closeLoanModalBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
       </div>
       <form id="loanForm" class="space-y-3">
         <input type="hidden" id="lId" />
@@ -662,7 +669,7 @@
           <h3 class="text-base font-bold text-slate-900">Card GST, EMI &amp; Minimum Due Calculator</h3>
           <p class="text-[11px] text-slate-500">Official MITC rates • GST = 18% (9% CGST + 9% SGST)</p>
         </div>
-        <button id="closeCalcBtn" class="p-1.5 text-slate-400 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+        <button id="closeCalcBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
       </div>
 
       <div class="grid grid-cols-2 gap-3">
@@ -724,7 +731,7 @@
   </div>
 
   <!-- Toast -->
-  <div id="toast" class="fixed top-20 left-1/2 -translate-x-1/2 z-[60] hidden bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2">
+  <div id="toast" role="status" aria-live="polite" class="fixed top-20 left-1/2 -translate-x-1/2 z-[60] hidden bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 w-max max-w-[calc(100vw-2rem)] text-center">
     <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
     <span id="toastMsg">Saved!</span>
   </div>
