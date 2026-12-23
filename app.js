@@ -162,6 +162,7 @@ let state = {
   histType: 'all',
   histPeriod: null,
   carLoanMonth: '',
+  carLoanSettledBy: '',
   lastParseIsStatement: false
 };
 
@@ -500,6 +501,7 @@ function loadState() {
       if (Number(p.sliceLimit) > 0) state.sliceLimit = Number(p.sliceLimit);
       if (p.carLoan !== undefined) state.carLoan = p.carLoan;
       if (p.paidMarks) state.paidMarks = p.paidMarks;
+      if (p.carLoanSettledBy) state.carLoanSettledBy = p.carLoanSettledBy;
     }
   } catch (e) {}
 }
@@ -513,7 +515,8 @@ function saveState() {
       loans: state.loans,
       transactions: state.transactions,
       carLoan: state.carLoan,
-      paidMarks: state.paidMarks
+      paidMarks: state.paidMarks,
+      carLoanSettledBy: state.carLoanSettledBy
     }));
   } catch (e) { try { showToast('Local save fail — storage full ho sakta hai. Export kar lo.'); } catch (e2) {} }
 }
@@ -2156,6 +2159,22 @@ function carEmiDue(e, emiAmount) {
   const total = parseAmount(e && (e.totalAmount ?? e.emiAmount)) || emiAmount || 0;
   return Math.max(0, total - parseAmount(e && e.penalty) - parseAmount(e && e.bounce) - parseAmount(e && e.ecs));
 }
+function normPayerName(n){
+  const t=String(n||'').toLowerCase();
+  if(t.includes('papa'))return 'Papa';
+  if(t.includes('pardeep')||t.includes('pradeep'))return 'Pardeep';
+  if(t.includes('deepak'))return 'Deepak';
+  return String(n||'').trim();
+}
+function carPayerTotals(cl,emis){
+  const totals={};
+  (emis||[]).forEach(e=>{const n=normPayerName(e.payBy);if(n)totals[n]=(totals[n]||0)+parseAmount(e.payAmount);});
+  /* Sheet side-block / backend payer summary zyada sahi ho to wahi lo (combined naam wali rows frontend grouping me chhoot jati hain) */
+  const bp=(cl&&cl.payers)||{};
+  const bpEntries=Object.entries(bp).filter(([,v])=>parseAmount(v)>0);
+  if(bpEntries.length){const out={};bpEntries.forEach(([k,v])=>{const n=normPayerName(k);if(n)out[n]=(out[n]||0)+parseAmount(v);});return out;}
+  return totals;
+}
 /* Pure Car Loan hisab — sync data (emis) ho to usi se, warna summary values (labelled). */
 function computeCarLoan(cl, now = new Date()) {
   const hasData = !!(cl && typeof cl === 'object' && (Array.isArray(cl.emis) && cl.emis.length || cl.paidCount != null || cl.totalPaid != null || cl.payers));
@@ -2166,30 +2185,28 @@ function computeCarLoan(cl, now = new Date()) {
   const totalEmi = Number(cl.totalEmi) || emis.length || 60;
   const emiAmount = parseAmount(cl.emiAmount) || 12527;
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const paidEmis = emis.filter(e => parseAmount(e.payAmount) > 0);
-  /* Partial payment full paid nahi hai */
-  const fullPaid = emis.filter(e => parseAmount(e.payAmount) >= carEmiDue(e, emiAmount) - 0.5 && carEmiDue(e, emiAmount) > 0);
-  const paidCount = hasSync ? Math.min(totalEmi, fullPaid.length) : (cl.paidCount != null ? Number(cl.paidCount) || 0 : 0);
+  /* Sheet ka hisab: jis row me payAmount>0 ya Pay Date hai, wo EMI paid gini jati hai
+     (33 paid / 27 left). Kuch rows me amount EMI se kam hai kyunki difference
+     baad me settle hota hai — unhe unpaid ginne se 19/41 jaisa galat hisab banta tha. */
+  const isPaidRow = e => parseAmount(e.payAmount) > 0 || !!String(e.payDate || '').trim();
+  const paidEmis = emis.filter(isPaidRow);
+  const paidCount = hasSync ? Math.min(totalEmi, paidEmis.length) : (cl.paidCount != null ? Number(cl.paidCount) || 0 : 0);
   const leftCount = Math.max(0, totalEmi - paidCount);
   const totalPaid = hasSync ? emis.filter(e => { const d = parseDMY(e.payDate); return !d || d <= today; }).reduce((s, e) => s + parseAmount(e.payAmount), 0)
     : (cl.totalPaid != null ? parseAmount(cl.totalPaid) : paidEmis.reduce((s, e) => s + parseAmount(e.payAmount), 0));
   /* Unpaid: saari bachi EMI (partial ka bacha hissa + future). Sheet me kam rows ho
      to bachi hui EMI count x EMI amount jud jata hai. */
-  let unpaid;
-  if (hasSync) {
-    unpaid = emis.reduce((s, e) => s + Math.max(0, carEmiDue(e, emiAmount) - parseAmount(e.payAmount)), 0);
-    if (emis.length < totalEmi) unpaid += (totalEmi - emis.length) * emiAmount;
-  } else {
-    unpaid = leftCount * emiAmount;
-  }
-  const next = hasSync ? emis.find(e => parseAmount(e.payAmount) < carEmiDue(e, emiAmount) - 0.5) : null;
+  /* Unpaid = bachi hui EMI x EMI amount. Paid rows ka chhota difference
+     (settlement) isme dobara nahi judta. */
+  const unpaid = leftCount * emiAmount;
+  const next = hasSync ? emis.find(e => !isPaidRow(e)) : null;
   const closed = hasData && leftCount === 0 && unpaid <= 0.5;
   let nextDate = null, overdueDays = 0, overdueCharge = 0, currentDue = 0, partialPaid = 0;
   if (!closed) {
     if (next) {
       nextDate = parseDMY(next.emiDate);
       partialPaid = parseAmount(next.payAmount);
-      currentDue = Math.max(0, carEmiDue(next, emiAmount) - partialPaid);
+      currentDue = emiAmount;
     } else if (!hasSync) {
       /* Summary mode: mahine ki 2 tarikh wali agli EMI (purana behaviour, labelled summary) */
       nextDate = new Date(today.getFullYear(), today.getMonth(), 2);
@@ -2206,12 +2223,11 @@ function computeCarLoan(cl, now = new Date()) {
     ? emis.reduce((s, e) => {
         const d = parseDMY(e.emiDate);
         if (!d || d >= today) return s;
-        const pd = parseDMY(e.payDate);
-        const paidAmt = (pd && pd > today) ? 0 : parseAmount(e.payAmount);
-        return s + Math.max(0, carEmiDue(e, emiAmount) - paidAmt);
+        if (isPaidRow(e)) return s;
+        return s + emiAmount;
       }, 0)
     : (cl.difference != null ? parseAmount(cl.difference) : null);
-  if (hasSync && !closed && difference > 0) currentDue = Math.max(currentDue, difference);
+  /* currentDue sirf agli EMI hai, purana arrears isme nahi judta */
   return { emis, hasSync, hasData, totalEmi, emiAmount, paidEmis, paidCount, leftCount, totalPaid, unpaid,
     next, nextDate, closed, overdueDays, overdueCharge, currentDue, partialPaid, difference, today };
 }
@@ -2228,10 +2244,12 @@ function computeCarLoanMonth(cl, monthKey) {
   const totalPaidMonth = rows.reduce((s, e) => s + parseAmount(e.payAmount), 0);
   const byPayer = {};
   rows.forEach(e => {
-    const payer = String(e.payBy || '').trim() || 'PayBy nahi likha';
+    const payer = normPayerName(e.payBy) || 'PayBy nahi likha';
     byPayer[payer] = (byPayer[payer] || 0) + parseAmount(e.payAmount);
   });
-  const settledBy = (cl && (cl.settledBy || cl.finalSettledBy || cl.settlementBy)) || '';
+  const rowSettled = rows.map(e => e.settledBy || e.finalSettledBy || e.settlementBy || e.leftPayBy || '').find(Boolean) || '';
+  const lastPaidBy = [...rows].reverse().map(e => normPayerName(e.payBy)).find(Boolean) || '';
+  const settledBy = rowSettled || (cl && (cl.settledBy || cl.finalSettledBy || cl.settlementBy)) || lastPaidBy;
   const leftPay = cl && cl.leftPay != null ? parseAmount(cl.leftPay) : null;
   return { rows, totalPaidMonth, byPayer, settledBy, leftPay, emiAmount };
 }
@@ -2248,9 +2266,8 @@ function renderCarLoan() {
   const nextLabel = closed ? 'Loan closed — sab EMI paid'
     : nextDate ? nextDate.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
     : 'Due date sync me nahi mili';
-  const payers = hasSync ? emis.reduce((acc, e) => { const n = String(e.payBy || '').trim(); if (n) acc[n] = (acc[n] || 0) + parseAmount(e.payAmount); return acc; }, {})
-    : (cl.payers || {});
-  const payerNames = [...new Set(['Pardeep', 'Papa', 'Deepak', ...Object.keys(payers)])].filter(n => payers[n] != null || ['Pardeep','Papa','Deepak'].includes(n));
+  const payers = carPayerTotals(cl, emis);
+  const payerNames = ['Pardeep', 'Papa', 'Deepak'];
   const last6 = [...paidEmis].filter(e => { const d = parseDMY(e.payDate); return !d || d <= c.today; })
     .sort((a, b) => String(parseDMY(b.payDate) ? localDateStr(parseDMY(b.payDate)) : '').localeCompare(String(parseDMY(a.payDate) ? localDateStr(parseDMY(a.payDate)) : ''))).slice(0, 6);
   const sourceNote = hasSync ? 'Sheet sync data se hisab' : 'Summary values — Sheet sync baki hai';
@@ -2290,7 +2307,9 @@ function renderCarLoan() {
         </div>
         <div class="glass-inner rounded-2xl p-3.5 text-center">
           <p class="text-[11px] font-semibold text-slate-600">Final settlement kisne liya</p>
-          <p class="text-base font-extrabold text-indigo-700 mt-1 truncate">${escapeHtml(m.settledBy || cl.settledBy || 'Sync me nahi mila')}</p>
+          <select id="carSettledBySelect" aria-label="Settled by" class="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-2 py-1.5 text-sm font-extrabold text-indigo-700 text-center">
+            ${['Papa','Pardeep','Deepak'].map(n=>`<option value="${n}" ${n===(state.carLoanSettledBy||m.settledBy)?'selected':''}>${n}</option>`).join('')}
+          </select>
           <p class="text-[10px] text-slate-500">${m.leftPay != null ? 'Left pay: ' + formatINR(m.leftPay) : 'Left pay sync me nahi mila'}</p>
         </div>
       </div>
@@ -2326,19 +2345,19 @@ function renderCarLoan() {
       </div>
       <div class="w-full h-2 bg-white/25 rounded-full overflow-hidden"><div class="h-full bg-white rounded-full transition-all" style="width:${totalEmi ? Math.min(100, Math.round(paidCount / totalEmi * 100)) : 0}%"></div></div>
       <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-        ${[['EMI Amount', formatINR(emiAmount)], ['Difference (Arrears)', difference == null ? 'Sync ke baad' : formatINR(difference)], ['Settled By', cl.settledBy || 'Papa / Pardeep / Deepak'], ['Left Pay', cl.leftPay != null ? formatINR(cl.leftPay) : 'Sync ke baad']].map(([k, v]) => `<div class="bg-white/15 rounded-2xl p-2.5"><p class="text-[10px] text-indigo-50">${k}</p><p class="text-sm font-bold truncate">${escapeHtml(String(v))}</p></div>`).join('')}
+        ${[['EMI Amount', formatINR(emiAmount)], ['Difference (Arrears)', difference == null ? 'Sync ke baad' : formatINR(difference)], ['Settled By', state.carLoanSettledBy || m.settledBy || '—'], ['Left Pay', cl.leftPay != null ? formatINR(cl.leftPay) : 'Sync ke baad']].map(([k, v]) => `<div class="bg-white/15 rounded-2xl p-2.5"><p class="text-[10px] text-indigo-50">${k}</p><p class="text-sm font-bold truncate">${escapeHtml(String(v))}</p></div>`).join('')}
       </div>
     </div>
     <div class="grid grid-cols-2 gap-3">
       <div class="bg-emerald-600 text-white rounded-3xl p-4 sm:p-5 shadow-md text-center">
         <p class="text-[11px] font-semibold uppercase tracking-wide text-emerald-50">Total Paid</p>
         <p class="text-2xl sm:text-3xl font-extrabold mt-1">${formatINR(totalPaid)}</p>
-        <p class="text-[10px] text-emerald-50 mt-0.5">${paidCount} EMI full paid • ${hasSync ? 'sync data se' : 'summary se'}</p>
+        <p class="text-[10px] text-emerald-50 mt-0.5">${paidCount} EMI paid • ${hasSync ? 'sync data se' : 'summary se'}</p>
       </div>
       <div class="bg-rose-600 text-white rounded-3xl p-4 sm:p-5 shadow-md text-center">
         <p class="text-[11px] font-semibold uppercase tracking-wide text-rose-50">Unpaid / Baki</p>
         <p class="text-2xl sm:text-3xl font-extrabold mt-1">${formatINR(unpaid)}</p>
-        <p class="text-[10px] text-rose-50 mt-0.5">${leftCount} EMI baki${difference ? ` • arrears ${formatINR(difference)}` : ''} • ${hasSync ? 'sync data se' : 'summary estimate'}</p>
+        <p class="text-[10px] text-rose-50 mt-0.5">${leftCount} EMI baki • ${hasSync ? 'sync data se' : 'summary estimate'}</p>
       </div>
     </div>
     ${monthHtml}
@@ -2355,6 +2374,8 @@ function renderCarLoan() {
     </div>`;
   const monthSel = document.getElementById('carLoanMonthSelect');
   if (monthSel) monthSel.addEventListener('change', e => { state.carLoanMonth = e.target.value; renderCarLoan(); });
+  const settledSel = document.getElementById('carSettledBySelect');
+  if (settledSel) settledSel.addEventListener('change', e => { state.carLoanSettledBy = e.target.value; saveState(); renderCarLoan(); });
   window.lucide?.createIcons();
 }
 
