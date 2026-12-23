@@ -1,5 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
+const APP_VERSION = '2026-12-23a'; /* cache-bust: index.html me app.js?v= isi se match kare */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -66,6 +67,43 @@ const CARD_RATES = {
   roar:          { monthlyRate: 3.30, annualLabel: '39.60% p.a.', madPct: 5, minMad: 500, emiRateAnnual: 12, gstPct: 18 }
 };
 
+/* Late payment fee slabs — bank MITC/KFS se (23 Dec 2026 check), GST 18% alag.
+   Ye sirf ESTIMATE hai jab 3 din se zyada overdue ho (RBI grace), due amount me NAHI judta.
+   Bounce/ECS/penalty assumed kabhi nahi jodte — asli charge statement me aaye tabhi. */
+const LATE_FEE_SLABS = {
+  axis:    [[500,0],[5000,500],[10000,750],[50000,1200],[Infinity,1300]],
+  onecard: [[250,0],[1000,250],[5000,500],[25000,1000],[Infinity,1250]],
+  kotak:   [[100,0],[500,100],[1000,500],[5000,600],[10000,750],[25000,900],[50000,1100],[Infinity,1300]],
+  slice:   [[100,0],[500,100],[1000,500],[5000,600],[10000,750],[25000,900],[50000,1100],[Infinity,1300]]
+};
+function lateFeeEstimate(issuer, amount, daysOverdue) {
+  const amt = Math.max(0, Number(amount) || 0);
+  if (!amt || !(daysOverdue > 3)) return null; /* 3 din grace — fee nahi lagta */
+  let fee = null, label = '';
+  if (LATE_FEE_SLABS[issuer]) {
+    fee = LATE_FEE_SLABS[issuer].find(([lim]) => amt <= lim)[1];
+    label = issuer === 'axis' ? 'Axis slab' : issuer === 'onecard' ? 'OneCard slab' : issuer === 'kotak' ? 'Kotak slab' : 'Slice slab';
+  } else if (issuer === 'idfc_swyp') { fee = amt < 100 ? 0 : Math.min(3000, Math.max(100, amt * 0.15)); label = 'IDFC SWYP 15% (min ₹100, max ₹3,000)'; }
+  else if (issuer === 'rbl') { fee = Math.min(1300, Math.max(5, amt * 0.125)); label = 'RBL 12.5% (max ₹1,300)'; }
+  else if (issuer === 'slice_borrow') { fee = Math.min(500, amt * 0.30); label = 'Slice Borrow penal (₹500 ya EMI ka 30%, jo kam)'; }
+  if (fee == null) return null;
+  fee = Math.round(fee);
+  return { fee, gst: Math.round(fee * 0.18), total: Math.round(fee * 1.18), label };
+}
+function issuerOfCard(cardId) {
+  const id = String(cardId || '');
+  if (id.startsWith('axis')) return 'axis';
+  if (id === 'onecard') return 'onecard';
+  if (id.startsWith('kotak')) return 'kotak';
+  if (id === 'idfc_swyp') return 'idfc_swyp';
+  if (id === 'rbl') return 'rbl';
+  return null; /* ROAR/custom — slab confirm nahi, estimate nahi dikhayenge */
+}
+function paidMark(key) {
+  const m = state.paidMarks && state.paidMarks[key];
+  return (m && m.month === getCurrentMonthKey()) ? m : null;
+}
+
 const DEFAULT_BANKS = [
   { id: 'idfc_bank', name: 'IDFC FIRST Bank', color: '#991b1b', balance: 0 },
   { id: 'kotak_bank', name: 'Kotak Mahindra Bank', color: '#dc2626', balance: 0 },
@@ -119,6 +157,7 @@ let state = {
   loans: [],
   transactions: [],
   carLoan: null,
+  paidMarks: {}, /* {key:{month,amount,name,stmt}} — Paid button se mark, is month paid */
   histSearch: '',
   histType: 'all',
   histPeriod: null,
@@ -273,8 +312,11 @@ function getBillingCycle(card, now=new Date()){
   /* Outstanding me current cycle spend bhi hota hai; bacha hua hissa billed/carryover hai.
      Sirf current-cycle tx ho tab bhi purana billed due zero nahi hoga. */
   const impliedBilledDue=Math.max(0,outstanding-currentSpend);
-  const billedDue=hasTx?Math.max(txBilledDue,impliedBilledDue):outstanding;
-  return {stmtDay,dueDay,lastStmt,nextStmt,due,billedSpend,currentSpend,paidAfterStmt,billedDue,hasTx,outstanding,
+  let billedDue=hasTx?Math.max(txBilledDue,impliedBilledDue):outstanding;
+  const billMark=state.paidMarks&&state.paidMarks['bill:'+card.id];
+  const billMarkedPaid=!!(billMark&&billMark.stmt===localDateStr(lastStmt));
+  if(billMarkedPaid) billedDue=0; /* Paid button se mark — is statement ka bill paid */
+  return {stmtDay,dueDay,lastStmt,nextStmt,due,billedSpend,currentSpend,paidAfterStmt,billedDue,billMarkedPaid,hasTx,outstanding,
     dueInDays:Math.round((due-today)/86400000),
     cycleLabel:`${fmtD(new Date(lastStmt.getTime()+86400000))} – ${fmtD(nextStmt)}`,
     billedLabel:`${fmtD(new Date(prevStmt.getTime()+86400000))} – ${fmtD(lastStmt)}`};
@@ -286,7 +328,10 @@ function billingHtml(c){
     <div class="flex justify-between"><span class="text-indigo-900 font-semibold">🧾 Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
     <div class="flex justify-between"><span class="text-slate-600">Due ${fmtD(b.due)} • ${dueTxt}</span><span class="text-slate-500">Stmt ${b.stmtDay} tarikh</span></div>
     <div class="flex justify-between"><span class="text-slate-600">Next cycle (${b.cycleLabel})</span><strong class="text-indigo-700">${formatINR(b.currentSpend)}</strong></div>
-    <p class="text-[10px] text-slate-400">Statement ke baad ka kharcha next bill me aayega.</p></div>`;
+    ${b.billedDue>0&&b.dueInDays<-3&&lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays)?`<p class="text-[10px] text-rose-700">Late fee ~${formatINR(lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).total)} lag sakta hai (${lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).label} + GST) — due me nahi juda hai.</p>`:''}
+    <div class="flex items-center justify-between gap-2"><p class="text-[10px] text-slate-400">Statement ke baad ka kharcha next bill me aayega.</p>
+    ${b.billMarkedPaid?`<button type="button" data-unmark-paid="bill:${escapeHtml(c.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg shrink-0">Paid ✓ (undo)</button>`
+      :b.billedDue>0?`<button type="button" data-mark-paid-bill="${escapeHtml(c.id)}" data-mark-amt="${round2(b.billedDue)}" data-mark-stmt="${localDateStr(b.lastStmt)}" data-mark-name="${escapeHtml(c.name)} bill" class="text-[10px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2 py-1 rounded-lg shrink-0">Paid ✓ karo</button>`:''}</div></div>`;
 }
 
 function getOverdueInfo(dueDateStr, matchNames, targets, dueAmount) {
@@ -336,6 +381,7 @@ function getUpcomingEmis() {
       rateAnnual: 0,
       subItems: sliceLoans,
       targets: sliceLoans.map(l => `loan:${l.id}`),
+      issuer: 'slice_borrow',
       source: 'slice'
     });
   }
@@ -360,6 +406,7 @@ function getUpcomingEmis() {
       monthlyInterestEst: 0,
       rateAnnual: 0,
       targets: [`loan:${l.id}`],
+      issuer: null,
       source: 'loan'
     });
   });
@@ -389,6 +436,7 @@ function getUpcomingEmis() {
       monthlyInterestEst,
       rateAnnual: rate,
       targets: [`card_emi:${c.id}`],
+      issuer: issuerOfCard(c.id),
       source: 'card'
     });
   });
@@ -396,6 +444,9 @@ function getUpcomingEmis() {
   items.forEach(e => {
     /* Is month paid (ID match) to upcoming/alert/left me bacha hua hi dikhega — paid EMI due nahi */
     e.paidThisMonth = emiPaidThisMonth(e.targets || []);
+    const mk = paidMark('emi:' + e.id);
+    e.markedPaid = !!mk;
+    if (mk) e.paidThisMonth += parseAmount(mk.amount); /* Paid button mark — bina bounce/charge ke paid */
     e.remainingThisMonth = Math.max(0, round2(e.totalHit - e.paidThisMonth));
     const od = e.remainingThisMonth > 0.5 ? getOverdueInfo(e.dueDate, [e.name], e.targets, e.totalHit) : null;
     if (od) { e.overdue = od; }
@@ -422,6 +473,7 @@ function normalizeStateData(p) {
     cards: clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths']),
     loans: clean(p.loans, ['outstanding','emi','totalMonths','remMonths','totalPaid']),
     transactions: Array.isArray(p.transactions) ? p.transactions.filter(t => t && typeof t === 'object').map(t => ({ ...t, type: normTxType(t.type), amount: Math.abs(parseAmount(t.amount)) })) : undefined,
+    paidMarks: (p.paidMarks && typeof p.paidMarks === 'object' && !Array.isArray(p.paidMarks)) ? p.paidMarks : undefined,
     sliceLimit: p.sliceLimit, carLoan: (p.carLoan && typeof p.carLoan === 'object') ? p.carLoan : (p.carLoan === null ? null : undefined)
   };
 }
@@ -447,6 +499,7 @@ function loadState() {
       if (Array.isArray(p.transactions)) state.transactions = p.transactions;
       if (Number(p.sliceLimit) > 0) state.sliceLimit = Number(p.sliceLimit);
       if (p.carLoan !== undefined) state.carLoan = p.carLoan;
+      if (p.paidMarks) state.paidMarks = p.paidMarks;
     }
   } catch (e) {}
 }
@@ -459,7 +512,8 @@ function saveState() {
       cards: state.cards,
       loans: state.loans,
       transactions: state.transactions,
-      carLoan: state.carLoan
+      carLoan: state.carLoan,
+      paidMarks: state.paidMarks
     }));
   } catch (e) { try { showToast('Local save fail — storage full ho sakta hai. Export kar lo.'); } catch (e2) {} }
 }
@@ -822,7 +876,8 @@ function renderUpcomingEmisCard() {
               : `In ${e.dueInfo.diffDays}d (${e.dueInfo.label})`;
           const isSelected = state.activeUpcomingEmiId === e.id;
           return `
-            <button type="button" data-emi-detail="${escapeHtml(e.id)}" class="text-left w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 transition-all hover:scale-[1.01] cursor-pointer ${rowClass} ${isSelected ? 'ring-2 ring-indigo-500' : ''}">
+            <div class="w-full rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 ${rowClass} ${isSelected ? 'ring-2 ring-indigo-500' : ''}">
+            <button type="button" data-emi-detail="${escapeHtml(e.id)}" class="text-left flex-1 min-w-0 flex items-center justify-between gap-2 cursor-pointer">
               <div class="min-w-0">
                 <p class="text-xs font-bold text-slate-900 flex items-center gap-1.5 truncate">
                   ${isToday ? '<span class="emi-due-dot shrink-0"></span>' : ''}
@@ -835,8 +890,13 @@ function renderUpcomingEmisCard() {
               <div class="text-right shrink-0">
                 <p class="text-sm font-bold ${isToday ? 'text-rose-700' : paidFull ? 'text-emerald-700' : 'text-slate-900'}">${formatINR(paidFull ? e.totalHit : e.remainingThisMonth)}</p>
                 ${paidFull ? '<p class="text-[10px] text-emerald-700">Paid ✓</p>' : e.paidThisMonth > 0 ? `<p class="text-[10px] text-amber-700">${formatINR(e.paidThisMonth)} paid, baki</p>` : e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. GST ~${formatINR(e.gstEstimate)}</p>` : ''}
+                ${e.overdue && lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days) ? `<p class="text-[10px] text-rose-600">Late fee ~${formatINR(lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days).total)} lag sakta hai (${lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days).label} + GST), due me nahi juda</p>` : ''}
               </div>
-            </button>`;
+            </button>
+            ${paidFull
+              ? (e.markedPaid ? `<button type="button" data-unmark-paid="emi:${escapeHtml(e.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1.5 rounded-lg shrink-0">Paid ✓<br>undo</button>` : '')
+              : `<button type="button" data-mark-paid-emi="${escapeHtml(e.id)}" data-mark-amt="${round2(e.remainingThisMonth)}" data-mark-name="${escapeHtml(e.name)}" class="text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 rounded-lg shrink-0">Paid ✓</button>`}
+            </div>`;
         }).join('')}
       </div>
       ${renderUpcomingEmiDetail(emis)}
@@ -853,7 +913,11 @@ function renderUpcomingEmiDetail(emis) {
   const paidMonths = e.totalMonths > 0 ? Math.max(0, e.totalMonths - e.remMonths) : 0;
   const pctDone = e.totalMonths > 0 ? Math.min(100, Math.round((paidMonths / e.totalMonths) * 100)) : 0;
   const isToday = e.dueInfo && e.dueInfo.diffDays === 0;
-  const estTotalRemaining = e.remMonths > 0 ? (e.totalHit * e.remMonths) : e.remainingPrincipal;
+  /* Combined Slice: har borrow ki EMI x uske apne bache months ka jod.
+     Pehle combined EMI (sabki) x sabse lambe months (12) hota tha — isliye 90k jaisa galat bada number aata tha. */
+  const estTotalRemaining = (e.source === 'slice' && Array.isArray(e.subItems) && e.subItems.length)
+    ? e.subItems.reduce((sum, x) => sum + ((Number(x.remMonths) || 0) > 0 ? (Number(x.emi) || 0) * (Number(x.remMonths) || 0) : (Number(x.outstanding) || 0)), 0)
+    : (e.remMonths > 0 ? (e.totalHit * e.remMonths) : e.remainingPrincipal);
 
   const subItemsHtml = (e.source === 'slice' && Array.isArray(e.subItems) && e.subItems.length)
     ? `<div class="space-y-1.5 pt-2 border-t border-slate-200/70">
@@ -867,10 +931,11 @@ function renderUpcomingEmiDetail(emis) {
     : '';
 
   const payTargetVal = e.source === 'card' ? `card_emi:${e.id}` : (e.source === 'loan' ? `loan:${e.id}` : '');
+  const markBtn = e.remainingThisMonth > 0.5 ? `<button type="button" data-mark-paid-emi="${escapeHtml(e.id)}" data-mark-amt="${round2(e.remainingThisMonth)}" data-mark-name="${escapeHtml(e.name)}" class="text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg">Paid ✓ mark karo</button>` : (e.markedPaid ? `<button type="button" data-unmark-paid="emi:${escapeHtml(e.id)}" class="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">Paid ✓ (undo)</button>` : '');
   const payBtn = (payTargetVal && e.remainingThisMonth > 0.5)
     ? `<button type="button" data-pay-emi-target="${escapeHtml(payTargetVal)}" data-pay-emi-amt="${round2(e.remainingThisMonth != null ? e.remainingThisMonth : (e.totalHit || e.amount))}" data-pay-emi-name="${escapeHtml(e.name)}" class="text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg">Pay EMI</button>`
     : '';
-  const editBtn = payBtn + (e.source === 'card'
+  const editBtn = markBtn + payBtn + (e.source === 'card'
     ? ` <button type="button" data-quick-edit-card="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Card EMI</button>`
     : (e.source === 'loan'
       ? ` <button type="button" data-emi-edit-loan="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Loan</button>`
@@ -903,7 +968,7 @@ function renderUpcomingEmiDetail(emis) {
         </div>
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/70">
           <p class="text-[10px] text-slate-500">Months Left</p>
-          <p class="text-sm font-extrabold text-indigo-700 mt-0.5">${e.remMonths || 0}${e.totalMonths ? ` / ${e.totalMonths}` : ''} mo</p>
+          <p class="text-sm font-extrabold text-indigo-700 mt-0.5">${e.remMonths || 0}${e.totalMonths ? ` / ${e.totalMonths}` : ''} mo${e.source === 'slice' && e.subItems && e.subItems.length > 1 ? ' (sabse lamba)' : ''}</p>
         </div>
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/70">
           <p class="text-[10px] text-slate-500">Est. Remaining Payable</p>
@@ -911,6 +976,7 @@ function renderUpcomingEmiDetail(emis) {
         </div>
       </div>
 
+      <p class="text-[10px] text-slate-400">Est. Remaining Payable = ${e.source === 'slice' ? 'har borrow ki EMI × uske bache months, sabka jod' : 'EMI × bache months'} (principal ${formatINR(e.remainingPrincipal)} + aane wala interest).</p>
       ${e.gstEstimate > 0 ? `<p class="text-[11px] text-violet-900 bg-violet-50 border border-violet-200/80 rounded-lg px-3 py-1.5">Est. Monthly Interest: <strong>${formatINRDec(e.monthlyInterestEst)}</strong> • GST 18%: <strong>${formatINRDec(e.gstEstimate)}</strong> (CGST ${formatINRDec(e.gstEstimate / 2)} + SGST ${formatINRDec(e.gstEstimate / 2)})</p>` : ''}
 
       ${e.totalMonths > 0 ? `
@@ -1700,6 +1766,7 @@ async function pushStateToSheet(opts = {}) {
         onlyBanks: !!opts.onlyBanks,
         onlyLoans: !!opts.onlyLoans,
         sliceLimit: state.sliceLimit,
+        paidMarks: state.paidMarks,
         banks: state.banks,
         cards: opts.onlyBanks ? undefined : state.cards,
         loans: opts.onlyBanks ? undefined : state.loans
@@ -2487,6 +2554,27 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       return;
     }
+    const markEmiBtn = e.target.closest('[data-mark-paid-emi]');
+    if (markEmiBtn) {
+      state.paidMarks['emi:' + markEmiBtn.dataset.markPaidEmi] = { month: getCurrentMonthKey(), amount: parseAmount(markEmiBtn.dataset.markAmt), name: markEmiBtn.dataset.markName || '' };
+      saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
+      showToast('Paid mark ho gaya ✓ — is month due/overdue nahi dikhega, koi bounce charge nahi judega.');
+      return;
+    }
+    const markBillBtn = e.target.closest('[data-mark-paid-bill]');
+    if (markBillBtn) {
+      state.paidMarks['bill:' + markBillBtn.dataset.markPaidBill] = { month: getCurrentMonthKey(), amount: parseAmount(markBillBtn.dataset.markAmt), name: markBillBtn.dataset.markName || '', stmt: markBillBtn.dataset.markStmt || '' };
+      saveState(); renderOverview(); renderAccounts(); pushStateToSheet();
+      showToast('Bill Paid mark ho gaya ✓');
+      return;
+    }
+    const unmarkBtn = e.target.closest('[data-unmark-paid]');
+    if (unmarkBtn) {
+      delete state.paidMarks[unmarkBtn.dataset.unmarkPaid];
+      saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
+      showToast('Paid mark hata diya.');
+      return;
+    }
     const payEmiBtn = e.target.closest('[data-pay-emi-target]');
     if (payEmiBtn) {
       populatePayTargetDropdown();
@@ -2990,6 +3078,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (Number(rawD.sliceLimit) > 0) state.sliceLimit = Number(rawD.sliceLimit);
         if (d.transactions) state.transactions = d.transactions;
         if (d.carLoan !== undefined) state.carLoan = d.carLoan;
+        if (d.paidMarks && typeof d.paidMarks === 'object') state.paidMarks = { ...state.paidMarks, ...d.paidMarks }; /* local mark sync se na ude */
         saveState(); populateDropdowns(); renderOverview(); renderAccounts(); renderLoans(); renderHistory(); renderCarLoan(); pushStateToSheet();
         showToast('Backup restored — Sheet ko bhej diya, Sync karke confirm kar lo.');
       } catch (err) { showToast('Invalid JSON file'); }
