@@ -1140,19 +1140,6 @@ function renderDueAlerts() {
 function renderMonthlyChart() {
   const box = document.getElementById('monthlyChartCard');
   if (!box) return;
-  const now = new Date();
-  const months = [];
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-    months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
-  }
-  const data = months.map(mk => {
-    const txs = state.transactions.filter(t => normalizeMonthKey(t.date) === mk && !isFutureTx(t) && !isAdjustmentTx(t));
-    return { mk,
-      credit: txs.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t)).reduce((s, t) => s + parseAmount(t.amount), 0),
-      debit: txs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t)).reduce((s, t) => s + parseAmount(t.amount), 0) };
-  });
-  const max = Math.max(1, ...data.flatMap(d => [d.credit, d.debit]));
   /* Top spending: is mahine account + category (bill/EMI transfer excluded) */
   const curMk = getCurrentMonthKey();
   const spend = state.transactions.filter(t => normalizeMonthKey(t.date) === curMk && !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
@@ -1165,21 +1152,7 @@ function renderMonthlyChart() {
   const topAcc = Object.entries(byAcc).sort((a, b) => b[1] - a[1])[0];
   const topCat = Object.entries(byCat).sort((a, b) => b[1] - a[1])[0];
   box.innerHTML = `
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-      <h2 class="text-sm font-bold text-slate-900">Last 6 Months — Credit vs Debit</h2>
-      <p class="text-[11px] font-semibold text-slate-600"><span class="text-emerald-600">■</span> Credit &nbsp;<span class="text-rose-600">■</span> Debit (bill/EMI transfer excluded)</p>
-    </div>
-    <div class="grid grid-cols-6 gap-2 sm:gap-3 items-end">
-      ${data.map(d => `<div class="text-center space-y-1 min-w-0">
-        <div class="flex items-end justify-center gap-1 h-24" title="${getMonthDisplayLabel(d.mk)}: Credit ${formatINR(d.credit)}, Debit ${formatINR(d.debit)}">
-          <div class="w-3 sm:w-4 rounded-t-lg bg-emerald-500/90" style="height:${Math.max(3, Math.round(d.credit / max * 100))}%"></div>
-          <div class="w-3 sm:w-4 rounded-t-lg bg-rose-500/90" style="height:${Math.max(3, Math.round(d.debit / max * 100))}%"></div>
-        </div>
-        <p class="text-[10px] font-bold text-slate-700 truncate">${getMonthDisplayLabel(d.mk).split(' ')[0]}</p>
-        <p class="text-[9px] text-slate-500 leading-tight">${formatINR(d.credit)}<br>${formatINR(d.debit)}</p>
-      </div>`).join('')}
-    </div>
-    <div class="grid grid-cols-2 gap-3 mt-4">
+    <div class="grid grid-cols-2 gap-3">
       <div class="glass-inner rounded-2xl p-3">
         <p class="text-[11px] font-semibold text-slate-600">Top Spending Account (${getMonthDisplayLabel(curMk)})</p>
         <p class="text-sm font-extrabold text-slate-900 truncate mt-0.5">${topAcc ? escapeHtml(getAccountInfo(topAcc[0]).name) : '—'}</p>
