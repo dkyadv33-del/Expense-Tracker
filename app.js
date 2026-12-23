@@ -1322,7 +1322,7 @@ function renderOverview() {
       const info = getAccountInfo(t.accountId);
       const isCr = t.type === 'credit';
       return `
-        <div class="py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 px-1 rounded-xl transition-colors">
+        <div data-tx-detail="${t.id}" role="button" tabindex="0" aria-label="Transaction details dekho" class="py-3 flex items-center justify-between gap-3 hover:bg-slate-50/70 active:bg-slate-100 px-1 rounded-xl transition-colors cursor-pointer">
           <div class="flex items-center gap-3 min-w-0">
             <div class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${isCr ? 'bg-emerald-50 text-emerald-600' : 'bg-rose-50 text-rose-600'}">
               <i data-lucide="${isCr ? 'arrow-down-left' : 'arrow-up-right'}" class="w-4 h-4"></i>
@@ -2067,10 +2067,10 @@ function parseSmsText(text) {
 /* ---------------- Payment History & Car Loan ---------------- */
 function txRowHtml(t) {
   const info = getAccountInfo(t.accountId); const isCr = t.type === 'credit';
-  return `<div class="py-3 flex items-center justify-between gap-3 px-1">
+  return `<div data-tx-detail="${t.id}" role="button" tabindex="0" aria-label="Transaction details dekho" class="py-3 flex items-center justify-between gap-3 px-1 rounded-xl hover:bg-slate-50/70 active:bg-slate-100 cursor-pointer">
     <div class="min-w-0"><p class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(t.merchant)}</p>
     <p class="text-[10px] text-slate-500">${escapeHtml(info.name)} • ${escapeHtml(t.date)} • ${escapeHtml(t.category || '')}</p></div>
-    <span class="font-bold text-sm ${isCr ? 'text-emerald-600' : 'text-rose-600'} shrink-0">${isCr ? '+' : '-'}${formatINR(t.amount)}</span></div>`;
+    <span class="font-bold text-sm ${isCr ? 'text-emerald-600' : 'text-rose-600'} shrink-0">${isCr ? '+' : '-'}${formatINR(t.amount)} <span class="text-slate-400">›</span></span></div>`;
 }
 function getHistoryList() {
   const all = [...state.transactions].sort((a, b) => txDateKey(b.date).localeCompare(txDateKey(a.date)));
@@ -2082,6 +2082,55 @@ function getHistoryList() {
     !isAutoLinkedCredit(t) &&
     !(hp && isInternalPayDebit(t)) &&
     (!q || `${t.merchant} ${t.category} ${getAccountInfo(t.accountId).name}`.toLowerCase().includes(q)));
+}
+
+let txDetailId = null;
+function openTxDetail(id) {
+  const t = state.transactions.find(x => String(x.id) === String(id)); if (!t) return;
+  txDetailId = t.id;
+  const info = getAccountInfo(t.accountId);
+  const isCr = normTxType(t.type) === 'credit';
+  const linked = getPayTargetLabel(t.payTarget);
+  const rows = [
+    ['Amount', `${isCr ? '+' : '-'}${formatINR(t.amount)}`],
+    ['Type', isCr ? 'Credit (paisa aaya)' : 'Debit (paisa gaya)'],
+    ['Date', t.date || '—'],
+    ['Bank / Card', info.name],
+    ['Merchant / Note', t.merchant || '—'],
+    ['Category', t.category || '—'],
+    ['Source', t.source || 'Manual'],
+  ];
+  if (linked) rows.push(['Linked Bill / EMI', linked]);
+  if (t.note) rows.push(['Note', t.note]);
+  if (t.rawText) rows.push(['Original SMS / Text', t.rawText]);
+  document.getElementById('txDetailBody').innerHTML =
+    `<div class="text-center py-2"><p class="text-3xl font-extrabold ${isCr ? 'text-emerald-600' : 'text-rose-600'}">${isCr ? '+' : '-'}${formatINR(t.amount)}</p>
+     <p class="text-sm font-semibold text-slate-800 mt-1">${escapeHtml(t.merchant || '')}</p></div>` +
+    rows.map(([k, v]) => `<div class="flex justify-between gap-4 py-2 border-b border-slate-100 last:border-0"><span class="text-xs font-semibold text-slate-500 shrink-0">${escapeHtml(k)}</span><span class="text-xs font-semibold text-slate-900 text-right break-words">${escapeHtml(String(v))}</span></div>`).join('');
+  document.getElementById('txEditForm').classList.add('hidden');
+  const m = document.getElementById('txDetailModal');
+  m.classList.remove('hidden'); m.classList.add('flex');
+  window.lucide?.createIcons();
+}
+function closeTxDetail() {
+  const m = document.getElementById('txDetailModal');
+  m.classList.add('hidden'); m.classList.remove('flex'); txDetailId = null;
+}
+function deleteTxById(id) {
+  const target = state.transactions.find(t => String(t.id) === String(id));
+  if (!target) return false;
+  if (!window.confirm(`Ye entry delete kar du? ${target.merchant || ''} ${formatINR(target.amount)} — balance bhi wapas ho jayega.`)) return false;
+  const balChanged = applyTxToBalances(target, -1);
+  const pair = state.transactions.filter(t => t.id !== target.id && txDateKey(t.date) === txDateKey(target.date) && Math.abs(parseAmount(t.amount) - parseAmount(target.amount)) < 0.01 &&
+    ((isInternalPayDebit(target) && isAutoLinkedCredit(t)) || (isAutoLinkedCredit(target) && isInternalPayDebit(t))));
+  pair.forEach(t => { if (isInternalPayDebit(t)) applyTxToBalances(t, -1); deleteTxFromSheet(t); });
+  const removeIds = new Set([target.id, ...pair.map(t => t.id)]);
+  state.transactions = state.transactions.filter(t => !removeIds.has(t.id));
+  saveState(); renderOverview(); renderAccounts(); renderLoans(); renderHistory();
+  deleteTxFromSheet(target);
+  if (balChanged) pushStateToSheet();
+  showToast(balChanged ? 'Deleted & balance/limit restored!' : 'Deleted — Sheet ko bhej diya.');
+  return true;
 }
 function renderHistory() {
   const el = document.getElementById('histList'); if (!el) return;
@@ -2656,21 +2705,50 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('txSearch').addEventListener('input', e => { state.search = e.target.value.trim(); renderOverview(); });
 
   document.getElementById('txList').addEventListener('click', e => {
-    const b = e.target.closest('[data-del-tx]'); if (!b) return;
-    const target = state.transactions.find(t => t.id === b.dataset.delTx);
-    if (!target) return;
-    if (!window.confirm(`Ye entry delete kar du? ${target.merchant || ''} ${formatINR(target.amount)} — balance bhi wapas ho jayega.`)) return;
-    const balChanged = applyTxToBalances(target, -1);
-    /* Linked Auto credit/debit pair saath delete — aadha pair nahi bachega */
-    const pair = state.transactions.filter(t => t.id !== target.id && txDateKey(t.date) === txDateKey(target.date) && Math.abs(parseAmount(t.amount) - parseAmount(target.amount)) < 0.01 &&
-      ((isInternalPayDebit(target) && isAutoLinkedCredit(t)) || (isAutoLinkedCredit(target) && isInternalPayDebit(t))));
-    pair.forEach(t => { if (isInternalPayDebit(t)) applyTxToBalances(t, -1); deleteTxFromSheet(t); });
-    const removeIds = new Set([target.id, ...pair.map(t => t.id)]);
-    state.transactions = state.transactions.filter(t => !removeIds.has(t.id));
-    saveState(); renderOverview(); renderAccounts(); renderLoans();
-    deleteTxFromSheet(target);
+    const b = e.target.closest('[data-del-tx]');
+    if (b) { deleteTxById(b.dataset.delTx); return; }
+    const row = e.target.closest('[data-tx-detail]');
+    if (row) openTxDetail(row.dataset.txDetail);
+  });
+  document.getElementById('histList').addEventListener('click', e => {
+    const row = e.target.closest('[data-tx-detail]');
+    if (row) openTxDetail(row.dataset.txDetail);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const row = e.target.closest && e.target.closest('[data-tx-detail]');
+    if (row) { e.preventDefault(); openTxDetail(row.dataset.txDetail); }
+  });
+  document.getElementById('closeTxDetailBtn').addEventListener('click', closeTxDetail);
+  document.getElementById('txDetailDeleteBtn').addEventListener('click', () => { if (txDetailId && deleteTxById(txDetailId)) closeTxDetail(); });
+  document.getElementById('txDetailEditBtn').addEventListener('click', () => {
+    const t = state.transactions.find(x => String(x.id) === String(txDetailId)); if (!t) return;
+    document.getElementById('teType').value = normTxType(t.type);
+    document.getElementById('teAmount').value = parseAmount(t.amount);
+    document.getElementById('teDate').value = txDateKey(t.date) || '';
+    document.getElementById('teMerchant').value = t.merchant || '';
+    document.getElementById('teCategory').value = t.category || '';
+    document.getElementById('txEditForm').classList.toggle('hidden');
+  });
+  document.getElementById('txEditForm').addEventListener('submit', e => {
+    e.preventDefault();
+    const t = state.transactions.find(x => String(x.id) === String(txDetailId)); if (!t) return;
+    const amt = parseFloat(document.getElementById('teAmount').value);
+    if (!(amt > 0)) { showToast('Amount 0 se zyada dalo.'); return; }
+    const oldSnap = { ...t };
+    applyTxToBalances(t, -1);
+    t.type = document.getElementById('teType').value;
+    t.amount = amt;
+    t.date = document.getElementById('teDate').value || t.date;
+    t.merchant = document.getElementById('teMerchant').value.trim() || t.merchant;
+    t.category = document.getElementById('teCategory').value.trim() || t.category;
+    if (t.type === 'credit') delete t.payTarget;
+    const balChanged = applyTxToBalances(t, 1);
+    saveState(); renderOverview(); renderAccounts(); renderLoans(); renderHistory();
+    deleteTxFromSheet(oldSnap); pushTxToSheet(t);
     if (balChanged) pushStateToSheet();
-    showToast(balChanged ? 'Deleted & balance/limit restored!' : 'Deleted — Sheet ko bhej diya.');
+    openTxDetail(t.id);
+    showToast('Transaction update ho gaya ✓');
   });
 
   function openEditBankModal(id) {
