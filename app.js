@@ -2166,14 +2166,47 @@ function normPayerName(n){
   if(t.includes('deepak'))return 'Deepak';
   return String(n||'').trim();
 }
+/* Ek EMI row ke do hisse hote hain (Đeepak ka hisab):
+   1) Pehle paid hua amount (Pay Amount) -> Pay By wale ke naam.
+   2) Baad me diya gaya difference/settlement amount (sheet col M) ->
+      Left Pay (col L) wale ke naam; L blank ho to Pay By wale ke naam.
+   Example Nov 2026: Papa ne 12,500 diya, 27 pending Deepak ne diya
+   -> Papa 12,500 + Deepak 27 = 12,527.
+   Sirf paid rows (payAmount>0 ya Pay Date) gin-te hain, warna future
+   EMI ka poora difference jud jayega. */
+function carRowPayments(e, emiAmount){
+  const pay = parseAmount(e && e.payAmount);
+  const isPaid = pay > 0 || !!String((e && e.payDate) || '').trim();
+  if (!isPaid) return [];
+  const out = [];
+  const payBy = normPayerName(e.payBy);
+  if (pay > 0) out.push({ name: payBy || 'PayBy nahi likha', amount: pay, kind: 'pay' });
+  let diff = parseAmount(e.difference);
+  if (!(diff > 0)) {
+    const due = carEmiDue(e, emiAmount || parseAmount(e.emiAmount) || 12527);
+    diff = Math.max(0, due - pay);
+  }
+  /* Difference EMI amount se zyada ho to wo asli settlement nahi, data gadbad hai */
+  const cap = parseAmount(e.emiAmount) || emiAmount || 12527;
+  if (diff > 0 && diff <= cap) {
+    const leftRaw = String(e.leftPay || '').trim();
+    const leftName = (leftRaw && /[a-zA-Z]/.test(leftRaw) ? normPayerName(leftRaw) : '')
+      || normPayerName(e.settledBy || e.finalSettledBy || e.settlementBy || e.leftPayBy)
+      || payBy || 'PayBy nahi likha';
+    out.push({ name: leftName, amount: diff, kind: 'settlement' });
+  }
+  return out;
+}
 function carPayerTotals(cl,emis){
   const totals={};
-  (emis||[]).forEach(e=>{const n=normPayerName(e.payBy);if(n)totals[n]=(totals[n]||0)+parseAmount(e.payAmount);});
-  /* Sheet side-block / backend payer summary zyada sahi ho to wahi lo (combined naam wali rows frontend grouping me chhoot jati hain) */
+  const emiAmount = parseAmount(cl && cl.emiAmount) || 12527;
+  (emis||[]).forEach(e=>carRowPayments(e, emiAmount).forEach(x=>{totals[x.name]=(totals[x.name]||0)+x.amount;}));
+  if (Object.keys(totals).length) return totals;
+  /* Sync rows na ho tabhi backend summary lo (backend sirf PayBy jodta hai,
+     difference chhoot jata hai — isliye rows ho to upar wala hisab hi sahi hai) */
   const bp=(cl&&cl.payers)||{};
-  const bpEntries=Object.entries(bp).filter(([,v])=>parseAmount(v)>0);
-  if(bpEntries.length){const out={};bpEntries.forEach(([k,v])=>{const n=normPayerName(k);if(n)out[n]=(out[n]||0)+parseAmount(v);});return out;}
-  return totals;
+  const out={};Object.entries(bp).filter(([,v])=>parseAmount(v)>0).forEach(([k,v])=>{const n=normPayerName(k);if(n)out[n]=(out[n]||0)+parseAmount(v);});
+  return out;
 }
 /* Pure Car Loan hisab — sync data (emis) ho to usi se, warna summary values (labelled). */
 function computeCarLoan(cl, now = new Date()) {
@@ -2192,7 +2225,10 @@ function computeCarLoan(cl, now = new Date()) {
   const paidEmis = emis.filter(isPaidRow);
   const paidCount = hasSync ? Math.min(totalEmi, paidEmis.length) : (cl.paidCount != null ? Number(cl.paidCount) || 0 : 0);
   const leftCount = Math.max(0, totalEmi - paidCount);
-  const totalPaid = hasSync ? emis.filter(e => { const d = parseDMY(e.payDate); return !d || d <= today; }).reduce((s, e) => s + parseAmount(e.payAmount), 0)
+  /* Total Paid = Pay Amount + difference/settlement dono (sheet S3 wala hisab:
+     4,06,604 + 21,639 = 4,28,243), taaki payer cards ka jod isse match kare. */
+  const totalPaid = hasSync ? emis.filter(e => { const d = parseDMY(e.payDate); return !d || d <= today; })
+      .reduce((s, e) => s + carRowPayments(e, emiAmount).reduce((a, x) => a + x.amount, 0), 0)
     : (cl.totalPaid != null ? parseAmount(cl.totalPaid) : paidEmis.reduce((s, e) => s + parseAmount(e.payAmount), 0));
   /* Unpaid: saari bachi EMI (partial ka bacha hissa + future). Sheet me kam rows ho
      to bachi hui EMI count x EMI amount jud jata hai. */
@@ -2241,12 +2277,14 @@ function computeCarLoanMonth(cl, monthKey) {
   const emis = (cl && Array.isArray(cl.emis)) ? cl.emis : [];
   const emiAmount = parseAmount(cl && cl.emiAmount) || 12527;
   const rows = emis.filter(e => carLoanMonthKeyOf(e) === monthKey);
-  const totalPaidMonth = rows.reduce((s, e) => s + parseAmount(e.payAmount), 0);
+  /* Kisne Kitna me dono naam: PayBy wala amount + difference dene wala.
+     Nov 2026: Papa 12,500 + Deepak 27, total 12,527. */
   const byPayer = {};
-  rows.forEach(e => {
-    const payer = normPayerName(e.payBy) || 'PayBy nahi likha';
-    byPayer[payer] = (byPayer[payer] || 0) + parseAmount(e.payAmount);
-  });
+  let totalPaidMonth = 0;
+  rows.forEach(e => carRowPayments(e, emiAmount).forEach(x => {
+    byPayer[x.name] = (byPayer[x.name] || 0) + x.amount;
+    totalPaidMonth += x.amount;
+  }));
   const rowSettled = rows.map(e => e.settledBy || e.finalSettledBy || e.settlementBy || e.leftPayBy || '').find(Boolean) || '';
   const lastPaidBy = [...rows].reverse().map(e => normPayerName(e.payBy)).find(Boolean) || '';
   const settledBy = rowSettled || (cl && (cl.settledBy || cl.finalSettledBy || cl.settlementBy)) || lastPaidBy;
@@ -2322,11 +2360,12 @@ function renderCarLoan() {
       ${m.rows.length ? `<div class="divide-y divide-slate-100">
         ${m.rows.map(e => {
           const due = carEmiDue(e, emiAmount), pay = parseAmount(e.payAmount);
-          const rowSettled = e.settledBy || e.finalSettledBy || e.settlementBy || '';
-          const rowLeft = e.leftPay != null ? parseAmount(e.leftPay) : null;
+          const settlePart = carRowPayments(e, emiAmount).find(x => x.kind === 'settlement');
+          const rowSettled = settlePart ? settlePart.name : '';
+          const rowLeft = settlePart ? settlePart.amount : null;
           return `<div class="py-2.5 flex justify-between gap-2 text-xs">
             <div class="min-w-0"><p class="font-bold text-slate-900">${escapeHtml(e.installment || '')} EMI${pay > 0 && pay < due - 0.5 ? ' <span class="text-amber-700">(Partial)</span>' : ''}</p>
-            <p class="text-[10px] text-slate-600">EMI ${escapeHtml(e.emiDate || '-')} • Pay ${escapeHtml(e.payDate || '-')} • By <strong>${escapeHtml(e.payBy || '-')}</strong>${rowSettled ? ` • Settlement: <strong>${escapeHtml(rowSettled)}</strong>` : ''}${rowLeft != null ? ` • Left pay ${formatINR(rowLeft)}` : ''}</p></div>
+            <p class="text-[10px] text-slate-600">EMI ${escapeHtml(e.emiDate || '-')} • Pay ${escapeHtml(e.payDate || '-')} • By <strong>${escapeHtml(e.payBy || '-')}</strong>${rowSettled ? ` • Settlement: <strong>${escapeHtml(rowSettled)}</strong>` : ''}${rowLeft != null ? ` • Difference ${formatINR(rowLeft)}` : ''}</p></div>
             <div class="text-right shrink-0"><p class="font-bold text-emerald-700">${formatINR(pay)}</p>
             <p class="text-[10px] text-slate-500">Total ${formatINR(due)}${due - pay > 0.5 ? ` • Baki ${formatINR(due - pay)}` : ''}</p></div></div>`;
         }).join('')}
