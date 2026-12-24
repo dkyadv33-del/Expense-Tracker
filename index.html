@@ -20,7 +20,7 @@
     };
   </script>
   <script>try{var t=localStorage.getItem('mymoney_theme_v1');if(t==='dark'||(!t&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark');}catch(e){}</script>
-  <link rel="stylesheet" href="styles.css?v=20261224a" />
+  <link rel="stylesheet" href="styles.css?v=20261224b" />
 </head>
 <body class="text-slate-900 min-h-screen pb-24 xl:pb-10">
 
@@ -317,15 +317,15 @@
 
     <!-- ==================== PAYMENT HISTORY ==================== -->
     <section id="tab-history" class="tab-panel hidden space-y-4">
-      <div class="grid grid-cols-2 gap-3">
-        <div class="bg-white rounded-2xl p-4 card-shadow"><p class="text-[11px] font-semibold text-slate-600">Total Credit (All Time)</p><p id="histTotalCredit" class="text-xl font-extrabold text-emerald-600 mt-1">₹0</p></div>
-        <div class="bg-white rounded-2xl p-4 card-shadow"><p class="text-[11px] font-semibold text-slate-600">Total Debit / Expense (All Time, bill/EMI transfer excluded)</p><p id="histTotalDebit" class="text-xl font-extrabold text-rose-600 mt-1">₹0</p></div>
+      <div class="grid grid-cols-2 gap-3 items-stretch">
+        <div class="hist-summary-card bg-white rounded-2xl p-4 card-shadow"><p class="hist-summary-label text-[11px] font-semibold text-slate-600">Total Credit (All Time)</p><p id="histTotalCredit" class="hist-summary-amount text-xl font-extrabold text-emerald-600">₹0</p></div>
+        <div class="hist-summary-card bg-white rounded-2xl p-4 card-shadow"><p class="hist-summary-label text-[11px] font-semibold text-slate-600">Total Debit / Expense (All Time, bill/EMI transfer excluded)</p><p id="histTotalDebit" class="hist-summary-amount text-xl font-extrabold text-rose-600">₹0</p></div>
       </div>
       <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow">
         <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
           <div><h2 class="text-sm font-bold text-slate-900">Payment History</h2><p id="histCount" class="text-xs text-slate-500">0 transactions</p></div>
           <div class="flex gap-2 w-full sm:w-auto">
-            <input id="histSearch" aria-label="History search" type="text" placeholder="Search..." class="flex-1 sm:w-52 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl" />
+            <input id="histSearch" aria-label="History search" type="text" placeholder="Search..." class="flex-1 min-w-0 sm:w-52 px-3 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-xl" />
             <select id="histType" aria-label="History type filter" class="bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-medium"><option value="all">All</option><option value="credit">Credit</option><option value="debit">Debit</option></select>
             <button type="button" id="exportHistCsvBtn" aria-label="Export payment history CSV" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1 shrink-0"><i data-lucide="download" class="w-3.5 h-3.5"></i> CSV</button>
           </div>
@@ -793,6 +793,6 @@
     <span id="toastMsg">Saved!</span>
   </div>
 
-  <script src="app.js?v=20261224a"></script>
+  <script src="app.js?v=20261224b"></script>
 </body>
 </html>

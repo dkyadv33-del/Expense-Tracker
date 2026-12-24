@@ -217,3 +217,11 @@ html.dark .border-rose-200, html.dark .border-rose-300, html.dark .border-emeral
 .mobile-nav-btn { min-height: 48px; }
 .mobile-nav-btn[aria-current="page"] { background: rgba(99,102,241,.14); border-radius: 14px; }
 html.dark .mobile-nav-btn[aria-current="page"] { background: rgba(129,140,248,.22); }
+
+/* History page alignment 2026-12-24: cards barabar, rows ek grid me */
+.hist-summary-card { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.hist-summary-label { min-height: 2.4em; line-height: 1.2; }
+.hist-summary-amount { margin-top: auto; padding-top: 0.25rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hist-tx-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 0.75rem; min-height: 3.5rem; }
+.hist-tx-amount { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#histList { overflow-x: hidden; }

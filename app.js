@@ -2089,10 +2089,10 @@ function parseSmsText(text) {
 /* ---------------- Payment History & Car Loan ---------------- */
 function txRowHtml(t) {
   const info = getAccountInfo(t.accountId); const isCr = t.type === 'credit';
-  return `<div data-tx-detail="${t.id}" role="button" tabindex="0" aria-label="Transaction details dekho" class="py-3 flex items-center justify-between gap-3 px-1 rounded-xl hover:bg-slate-50/70 active:bg-slate-100 cursor-pointer">
+  return `<div data-tx-detail="${t.id}" role="button" tabindex="0" aria-label="Transaction details dekho" class="hist-tx-row py-3 px-1 rounded-xl hover:bg-slate-50/70 active:bg-slate-100 cursor-pointer">
     <div class="min-w-0"><p class="text-xs font-semibold text-slate-900 truncate">${escapeHtml(t.merchant)}</p>
-    <p class="text-[10px] text-slate-500">${escapeHtml(info.name)} • ${escapeHtml(t.date)} • ${escapeHtml(t.category || '')}</p></div>
-    <span class="font-bold text-sm ${isCr ? 'text-emerald-600' : 'text-rose-600'} shrink-0">${isCr ? '+' : '-'}${formatINR(t.amount)} <span class="text-slate-400">›</span></span></div>`;
+    <p class="text-[10px] text-slate-500 truncate">${escapeHtml(info.name)} • ${escapeHtml(t.date)} • ${escapeHtml(t.category || '')}</p></div>
+    <span class="hist-tx-amount font-bold text-sm ${isCr ? 'text-emerald-600' : 'text-rose-600'}">${isCr ? '+' : '-'}${formatINR(t.amount)} <span class="text-slate-400">›</span></span></div>`;
 }
 function getHistoryList() {
   const all = [...state.transactions].sort((a, b) => txDateKey(b.date).localeCompare(txDateKey(a.date)));
