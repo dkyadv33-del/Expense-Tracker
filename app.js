@@ -502,6 +502,7 @@ function loadState() {
       if (p.carLoan !== undefined) state.carLoan = p.carLoan;
       if (p.paidMarks) state.paidMarks = p.paidMarks;
       if (p.carLoanSettledBy) state.carLoanSettledBy = p.carLoanSettledBy;
+      if (fixKnownCardSpendMisclassification()) saveState();
     }
   } catch (e) {}
 }
@@ -600,6 +601,34 @@ function getTotalCardAvailable() {
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
+}
+/* Bank balance asal me minus nahi jata. Data me negative aaye (galat debit
+   classification jaisi wajah se) to display ₹0 floor par rakho, par raw value
+   chhupao mat — UI me warning note ke saath dikhta hai. */
+function displayBankBalance(b) { return Math.max(0, Number(b && b.balance) || 0); }
+function bankBalanceNote(b) {
+  const raw = Number(b && b.balance) || 0;
+  return raw < 0 ? `<p class="text-[10px] font-semibold text-amber-700">Data me ${formatINR(raw)} dikh raha hai — koi debit galat bank me laga hoga, check karo. Balance minus nahi dikhaya gaya.</p>` : '';
+}
+/* 23 Dec 2026 ka ₹151 fuel IDFC credit card (ending 1253) se tha, automation ne
+   IDFC bank debit bana diya tha. Sirf wahi ek entry card me shift karo aur
+   balance/outstanding utna hi theek karo. Sheet me entry pehle se card par ho
+   to kuch mat karo — isiliye sync par dobara chalane se double nahi hota. */
+function fixKnownCardSpendMisclassification() {
+  const t = state.transactions.find(x =>
+    x.accountId === 'idfc_bank' && normTxType(x.type) === 'debit' &&
+    Math.abs(parseAmount(x.amount) - 151) < 0.01 &&
+    String(x.date || '').startsWith('2026-12-23') &&
+    /haryana agro/i.test(String(x.merchant || '')));
+  if (!t) return false;
+  const bank = state.banks.find(b => b.id === 'idfc_bank');
+  const card = state.cards.find(c => c.id === 'idfc_swyp');
+  if (!card) return false;
+  t.accountId = 'idfc_swyp';
+  t.category = 'Travel & Fuel';
+  if (bank) bank.balance = round2((Number(bank.balance) || 0) + 151);
+  card.outstanding = round2((Number(card.outstanding) || 0) + 151);
+  return true;
 }
 
 function populatePayTargetDropdown() {
@@ -1014,15 +1043,16 @@ function renderKpiBreakdown(allCredits, allDebits, totalBankBal, totalCardOut, t
     title = `Bank Balance Breakdown (${formatINR(totalBankBal)})`;
     body = `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
       ${state.banks.map(b => {
-        const share = totalBankBal > 0 ? Math.round((Number(b.balance || 0) / totalBankBal) * 100) : 0;
-        return `<div class="bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-1.5">
+        const share = totalBankBal > 0 ? Math.round((displayBankBalance(b) / totalBankBal) * 100) : 0;
+        return `<div data-focus-acc="${b.id}" role="button" tabindex="0" aria-label="${escapeHtml(b.name)} status dekho" class="bg-slate-50 border border-slate-200/80 rounded-xl p-3 space-y-1.5 cursor-pointer active:bg-slate-100">
           <div class="flex items-center justify-between gap-2">
             <span class="flex items-center gap-1.5 text-xs font-bold text-slate-800 truncate"><span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${b.color}"></span>${escapeHtml(b.name)}</span>
             <button type="button" data-quick-edit-bank="${b.id}" class="text-[10px] font-semibold text-indigo-600 hover:underline shrink-0">Edit</button>
           </div>
-          <p class="text-lg font-extrabold text-slate-900">${formatINR(b.balance)}</p>
+          <p class="text-lg font-extrabold text-slate-900">${formatINR(displayBankBalance(b))}</p>
           <div class="w-full h-1.5 bg-slate-200 rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${share}%;background:${b.color}"></div></div>
-          <p class="text-[10px] text-slate-500">${share}% of total balance</p>
+          <p class="text-[10px] text-slate-500">${share}% of total balance • Tap karke status dekho</p>
+          ${bankBalanceNote(b)}
         </div>`;
       }).join('')}
     </div>`;
@@ -1176,7 +1206,7 @@ function renderOverview() {
   const txs = getFilteredTransactions();
   const curMonth = state.monthFilter !== 'all' ? state.monthFilter : getCurrentMonthKey();
 
-  const totalBankBal = state.banks.reduce((s, b) => s + (Number(b.balance) || 0), 0);
+  const totalBankBal = state.banks.reduce((s, b) => s + displayBankBalance(b), 0);
   const totalCardOut = state.cards.reduce((s, c) => s + (Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0), 0);
   const totalCardAvail = getTotalCardAvailable();
   const totalLoansOut = state.loans.filter(l => !isClosedLoan(l)).reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
@@ -1282,8 +1312,9 @@ function renderOverview() {
             <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${b.color}"></span>
             <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(b.name)}</p>
           </div>
-          <p class="text-lg font-bold text-slate-900">${formatINR(b.balance)}</p>
+          <p class="text-lg font-bold text-slate-900">${formatINR(displayBankBalance(b))}</p>
           <p class="text-[11px] text-rose-600 font-medium mt-0.5">Used: ${formatINR(monthSpend)}</p>
+          ${bankBalanceNote(b)}
         </button>`;
     }).join('');
     renderOverviewCards();
@@ -1354,7 +1385,8 @@ function renderAccountSpotlight(accId, filteredTxs, curMonth) {
         </div>
         <div>
           <p class="text-xs text-slate-500">Current Balance</p>
-          <p class="text-3xl font-extrabold text-slate-900 mt-0.5">${formatINR(bank.balance)}</p>
+          <p class="text-3xl font-extrabold text-slate-900 mt-0.5">${formatINR(displayBankBalance(bank))}</p>
+          ${bankBalanceNote(bank)}
         </div>
         <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
           <div class="bg-emerald-50 rounded-xl p-2.5"><p class="text-[10px] font-medium text-emerald-700">${monthLabel} In</p><p class="text-sm font-bold text-emerald-800">+${formatINR(monthCr)}</p></div>
@@ -1549,7 +1581,7 @@ function renderAccounts() {
     const monthSpend = state.transactions.filter(t => t.accountId === b.id && t.type === 'debit' && normalizeMonthKey(t.date) === curMonth).reduce((s, t) => s + Number(t.amount || 0), 0);
     const monthCr = state.transactions.filter(t => t.accountId === b.id && t.type === 'credit' && normalizeMonthKey(t.date) === curMonth).reduce((s, t) => s + Number(t.amount || 0), 0);
     return `
-      <div class="bg-white rounded-2xl p-4 card-shadow space-y-3">
+      <div data-focus-acc="${b.id}" role="button" tabindex="0" aria-label="${escapeHtml(b.name)} status dekho" class="bg-white rounded-2xl p-4 card-shadow space-y-3 cursor-pointer active:bg-slate-50">
         <div class="flex items-start justify-between">
           <div class="flex items-center gap-2 min-w-0">
             <div class="w-2.5 h-8 rounded-full shrink-0" style="background:${b.color}"></div>
@@ -1559,7 +1591,8 @@ function renderAccounts() {
         </div>
         <div>
           <p class="text-[11px] text-slate-500">Current Balance</p>
-          <p class="text-xl font-bold text-slate-900">${formatINR(b.balance)}</p>
+          <p class="text-xl font-bold text-slate-900">${formatINR(displayBankBalance(b))}</p>
+          ${bankBalanceNote(b)}
         </div>
         <div class="flex justify-between text-[11px] pt-2 border-t border-slate-100">
           <span class="text-emerald-600 font-semibold">In: +${formatINR(monthCr)}</span>
@@ -1900,7 +1933,7 @@ async function syncFromGoogleSheet(showMsg = false) {
         if (t.id) { if (seen.has(t.id)) return; seen.add(t.id); }
         cleaned.push(norm);
       });
-      if (cleaned.length) state.transactions = cleaned;
+      if (cleaned.length) { state.transactions = cleaned; fixKnownCardSpendMisclassification(); }
       else if (showMsg) showToast('Sheet se transactions khaali aaye — purana data rakha hai.');
     } else if (Array.isArray(data.transactions) && !data.transactions.length && state.transactions.length) {
       if (showMsg) showToast('Sheet transactions khaali — local data delete nahi kiya.');
@@ -1972,10 +2005,10 @@ function parseSmsText(text) {
     { id: 'axis_neo', keys: ['axis neo', 'neo credit card'] },
     { id: 'axis_amaze', keys: ['axis amaze', 'amaze credit card'] },
     { id: 'onecard', keys: ['onecard', 'one card'] },
-    { id: 'kotak_ledge', keys: ['kotak ledge', 'kotak league', 'kotak credit card', 'kotak card'] },
-    { id: 'idfc_swyp', keys: ['swyp', 'idfc first swyp', 'idfc first credit card', 'idfc credit card', 'idfc card'] },
-    { id: 'rbl', keys: ['rbl bank', 'rbl card', 'rbl'] },
-    { id: 'roar', keys: ['roarbank', 'roar card', 'roar'] },
+    { id: 'kotak_ledge', keys: ['kotak ledge', 'kotak league', 'kotak mahindra bank credit card', 'kotak bank credit card', 'kotak credit card', 'kotak card'] },
+    { id: 'idfc_swyp', keys: ['swyp', 'idfc first swyp', 'idfc first bank credit card', 'idfc bank credit card', 'idfc first credit card', 'idfc credit card', 'idfc card'] },
+    { id: 'rbl', keys: ['rbl bank credit card', 'rbl credit card', 'rbl card', 'rbl bank', 'rbl'] },
+    { id: 'roar', keys: ['roarbank credit card', 'roar credit card', 'roarbank', 'roar card', 'roar'] },
     { id: 'slice_loan', keys: ['slice'] },
     { id: 'idfc_bank', keys: ['idfc first', 'idfc bank', 'idfc'] },
     { id: 'kotak_bank', keys: ['kotak mahindra', 'kotak bank', 'kotak'] },
@@ -2003,6 +2036,19 @@ function parseSmsText(text) {
     else { accountId = ''; needsReview = 'Card payment hai par source bank pehchana nahi gaya — bank select karke save karo, card se debit nahi hoga.'; }
   } else if (cardRule && isPaymentReceived && !isStatement) {
     accountId = cardRule.id;
+  }
+  /* Card spend guard: "spent on your X Bank Credit Card ending XX1253" hamesha
+     card spend hai, bank debit kabhi nahi. Bank ke naam se uska card dhundho;
+     ek se zyada card ho (Axis) ya card na mile to manual select — bank me mat dalo. */
+  const isCardSpendText = /(spent on|charged to|purchase)[^.]{0,60}credit card|credit card ending|card ending\s*(?:xx|x+|\*)?\s*\d{3,4}/.test(low);
+  if (isCardSpendText && !payTarget && !isStatement && !isPaymentReceived) {
+    if (cardRule) accountId = cardRule.id;
+    else {
+      const bankCardMap = { idfc: 'idfc_swyp', kotak: 'kotak_ledge', rbl: 'rbl', roar: 'roar', onecard: 'onecard', 'one card': 'onecard' };
+      const hit = Object.keys(bankCardMap).find(k => low.includes(k));
+      if (hit && state.cards.some(c => c.id === bankCardMap[hit])) accountId = bankCardMap[hit];
+      else { accountId = ''; needsReview = 'Ye credit card spend hai par kaunsa card pehchana nahi gaya — card select karke save karo, bank debit nahi banega.'; }
+    }
   }
   /* Removed card/bank parse ho to orphan save nahi — manual select */
   if (accountId && !state.banks.some(b => b.id === accountId) && !state.cards.some(c => c.id === accountId) && accountId !== 'slice_loan') {
@@ -2581,6 +2627,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     state.activeKpi = state.activeKpi === key ? null : key;
     renderOverview();
+    if (state.activeKpi) {
+      requestAnimationFrame(() => {
+        document.getElementById('kpiBreakdownPanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+    }
   }));
   document.querySelectorAll('[data-today-filter]').forEach(btn => btn.addEventListener('click', () => {
     openHistoryFiltered({ kind: 'today', date: localDateStr(), label: 'Aaj' }, btn.dataset.todayFilter);
@@ -2718,19 +2769,33 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('tab-overview').addEventListener('click', e => {
+    const eb = e.target.closest('[data-quick-edit-bank]');
+    if (eb) { openEditBankModal(eb.dataset.quickEditBank); return; }
+    const ec = e.target.closest('[data-quick-edit-card]');
+    if (ec) { openEditCardModal(ec.dataset.quickEditCard); return; }
     const focusBtn = e.target.closest('[data-focus-acc]');
     if (focusBtn) {
       state.accountFilter = focusBtn.dataset.focusAcc;
+      state.activeKpi = null;
       renderOverview();
-      document.getElementById('accountTabsRow').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      requestAnimationFrame(() => {
+        document.getElementById('accountSpotlight')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
       return;
     }
     const resetBtn = e.target.closest('[data-acc-reset]');
     if (resetBtn) { state.accountFilter = 'all'; renderOverview(); return; }
-    const eb = e.target.closest('[data-quick-edit-bank]');
-    if (eb) { openEditBankModal(eb.dataset.quickEditBank); return; }
-    const ec = e.target.closest('[data-quick-edit-card]');
-    if (ec) { openEditCardModal(ec.dataset.quickEditCard); }
+  });
+  document.getElementById('tab-accounts').addEventListener('click', e => {
+    if (e.target.closest('[data-edit-bank],[data-edit-card]')) return;
+    const focusBtn = e.target.closest('[data-focus-acc]');
+    if (!focusBtn) return;
+    state.accountFilter = focusBtn.dataset.focusAcc;
+    state.activeKpi = null;
+    switchTab('overview');
+    requestAnimationFrame(() => {
+      document.getElementById('accountSpotlight')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
   });
 
   document.getElementById('monthFilter').addEventListener('change', e => { state.monthFilter = e.target.value; renderOverview(); });
