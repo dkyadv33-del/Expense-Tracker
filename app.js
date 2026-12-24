@@ -1352,6 +1352,32 @@ function renderOverview() {
   window.lucide?.createIcons();
 }
 
+function openAccountLiquid(accId, tappedEl) {
+  state.accountFilter = accId;
+  state.activeKpi = null;
+  renderOverview();
+  const spot = document.getElementById('accountSpotlight');
+  if (spot) {
+    if (tappedEl && tappedEl.getBoundingClientRect) {
+      const r = tappedEl.getBoundingClientRect();
+      const ox = Math.min(95, Math.max(5, ((r.left + r.width / 2) / Math.max(1, window.innerWidth)) * 100));
+      spot.style.setProperty('--liquid-ox', ox + '%');
+    }
+    spot.classList.remove('liquid-exit', 'liquid-enter');
+    void spot.offsetWidth; /* animation restart */
+    spot.classList.add('liquid-enter');
+    spot.addEventListener('animationend', () => spot.classList.remove('liquid-enter'), { once: true });
+    requestAnimationFrame(() => spot.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  }
+}
+function closeAccountLiquid() {
+  const spot = document.getElementById('accountSpotlight');
+  const finish = () => { state.accountFilter = 'all'; renderOverview(); };
+  if (!spot || spot.classList.contains('hidden') || window.matchMedia('(prefers-reduced-motion: reduce)').matches) { finish(); return; }
+  spot.classList.remove('liquid-enter');
+  spot.classList.add('liquid-exit');
+  setTimeout(finish, 320);
+}
 function renderAccountSpotlight(accId, filteredTxs, curMonth) {
   const wrap = document.getElementById('accountSpotlight');
   if (!wrap) return;
@@ -2762,10 +2788,11 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
   document.getElementById('accountTabsRow').addEventListener('click', e => {
     const b = e.target.closest('[data-acc-tab]'); if (!b) return;
-    state.accountFilter = b.dataset.accTab; renderOverview();
+    if (b.dataset.accTab === 'all') closeAccountLiquid();
+    else openAccountLiquid(b.dataset.accTab, b);
   });
   document.getElementById('clearAccountFilterBtn').addEventListener('click', () => {
-    state.accountFilter = 'all'; renderOverview();
+    closeAccountLiquid();
   });
 
   document.getElementById('tab-overview').addEventListener('click', e => {
@@ -2774,28 +2801,16 @@ document.addEventListener('DOMContentLoaded', () => {
     const ec = e.target.closest('[data-quick-edit-card]');
     if (ec) { openEditCardModal(ec.dataset.quickEditCard); return; }
     const focusBtn = e.target.closest('[data-focus-acc]');
-    if (focusBtn) {
-      state.accountFilter = focusBtn.dataset.focusAcc;
-      state.activeKpi = null;
-      renderOverview();
-      requestAnimationFrame(() => {
-        document.getElementById('accountSpotlight')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      });
-      return;
-    }
+    if (focusBtn) { openAccountLiquid(focusBtn.dataset.focusAcc, focusBtn); return; }
     const resetBtn = e.target.closest('[data-acc-reset]');
-    if (resetBtn) { state.accountFilter = 'all'; renderOverview(); return; }
+    if (resetBtn) { closeAccountLiquid(); return; }
   });
   document.getElementById('tab-accounts').addEventListener('click', e => {
     if (e.target.closest('[data-edit-bank],[data-edit-card]')) return;
     const focusBtn = e.target.closest('[data-focus-acc]');
     if (!focusBtn) return;
-    state.accountFilter = focusBtn.dataset.focusAcc;
-    state.activeKpi = null;
     switchTab('overview');
-    requestAnimationFrame(() => {
-      document.getElementById('accountSpotlight')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    });
+    openAccountLiquid(focusBtn.dataset.focusAcc, focusBtn);
   });
 
   document.getElementById('monthFilter').addEventListener('change', e => { state.monthFilter = e.target.value; renderOverview(); });
