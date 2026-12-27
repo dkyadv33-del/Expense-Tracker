@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2026-12-27a'; /* cache-bust: index.html me app.js?v= isi se match kare */
+const APP_VERSION = '2026-12-27b'; /* cache-bust: index.html me app.js?v= isi se match kare */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -482,7 +482,9 @@ function normalizeStateData(p) {
       name: String(x.name || '').trim(),
       purpose: String(x.purpose || '').trim(),
       amount: Math.abs(parseAmount(x.amount)),
-      method: String(x.method || '').toLowerCase() === 'upi' ? 'upi' : 'cash',
+      method: ['upi', 'card'].includes(String(x.method || '').toLowerCase()) ? String(x.method).toLowerCase() : 'cash',
+      accountId: String(x.accountId || ''),
+      txId: x.txId ? String(x.txId) : null,
       createdAt: Number(x.createdAt) || 0
     })).filter(x => x.name && x.amount > 0) : undefined,
     sliceLimit: p.sliceLimit, carLoan: (p.carLoan && typeof p.carLoan === 'object') ? p.carLoan : (p.carLoan === null ? null : undefined)
@@ -2507,16 +2509,91 @@ function renderCarLoan() {
 }
 
 
-/* ---------------- Paise Diye (jinko paise diye — sirf record) ----------------
-   Ye tab sirf hisaab rakhta hai: kisi bank balance se auto-debit NAHI hota
-   (UPI kis bank se gaya, ye yahan pata nahi). Data phone-local hai
-   (localStorage), Sheet sync ise kabhi overwrite nahi karta. */
+/* ---------------- Paise Diye (jinko paise diye) ----------------
+   Cash = sirf record, koi balance nahi kat-ta.
+   UPI  = chune hue bank se debit. Card = chune hue card ka outstanding badhta hai
+          (card spend hai, bank debit kabhi nahi).
+   UPI/Card entry app ke existing manual-entry route se ek asli debit transaction
+   banati hai (applyTxToBalances + pushTxToSheet + pushStateToSheet), isliye kata
+   hua balance Sheet me bhi chala jata hai aur sync par waisa hi wapas aata hai.
+   Sync/load par Paise Diye kabhi dobara apply NAHI hota — deduction exactly ek
+   baar lagta hai. Paise Diye record khud phone-local hai (localStorage), Sheet
+   sync use overwrite nahi karta; linked transaction id se juda rehta hai. */
 let _pdEditId = null;
 function pdDisplayDate(iso) {
   const k = txDateKey(iso);
   if (!k) return escapeHtml(iso || '');
   const [y, m, d] = k.split('-');
   return `${d}-${m}-${y}`;
+}
+function pdMethodLabel(x) {
+  if (x.method === 'upi') return 'UPI';
+  if (x.method === 'card') return 'Card';
+  return 'Cash';
+}
+/* Entry se linked debit transaction (Cash par null — kuch nahi kat-ta) */
+function pdLinkedTxFor(entry) {
+  if (!entry || entry.method === 'cash' || !entry.accountId) return null;
+  return {
+    id: entry.txId || ('tx_pd_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)),
+    type: 'debit',
+    amount: Math.abs(parseAmount(entry.amount)),
+    accountId: entry.accountId,
+    date: entry.date,
+    merchant: `Paise Diye — ${entry.name}`,
+    category: 'Paise Diye',
+    source: 'Manual',
+    rawText: `Paise Diye (${pdMethodLabel(entry)})${entry.purpose ? ' — ' + entry.purpose : ''}`
+  };
+}
+function pdFindLinkedTx(entry) {
+  if (!entry || entry.method === 'cash') return null;
+  if (entry.txId) {
+    const byId = state.transactions.find(t => String(t.id) === String(entry.txId));
+    if (byId) return byId;
+  }
+  /* Sheet se id badal kar aaye to naam/amount/date/account se pehchano */
+  return state.transactions.find(t => t.category === 'Paise Diye' &&
+    t.accountId === entry.accountId && normTxType(t.type) === 'debit' &&
+    Math.abs(parseAmount(t.amount) - parseAmount(entry.amount)) < 0.01 &&
+    txDateKey(t.date) === txDateKey(entry.date) &&
+    String(t.merchant || '') === `Paise Diye — ${entry.name}`) || null;
+}
+/* Deduction lagao (bank debit / card outstanding) + transaction list me dalo */
+function pdAttachTx(entry) {
+  const tx = pdLinkedTxFor(entry);
+  if (!tx) { entry.txId = null; return null; }
+  entry.txId = tx.id;
+  applyTxToBalances(tx, 1);
+  state.transactions.unshift(tx);
+  return tx;
+}
+/* Deduction wapas karo — sirf tab jab linked transaction abhi maujood ho.
+   History se pehle hi delete ho chuka ho to balance wahan restore ho chuka hai,
+   dobara restore karne se double ho jayega, isliye tab kuch mat karo. */
+function pdDetachTx(entry) {
+  const tx = pdFindLinkedTx(entry);
+  if (!tx) return null;
+  applyTxToBalances(tx, -1);
+  state.transactions = state.transactions.filter(t => String(t.id) !== String(tx.id));
+  return tx;
+}
+function pdPopulateAccountSelectors() {
+  const bankSel = document.getElementById('pdBank');
+  const cardSel = document.getElementById('pdCard');
+  if (!bankSel || !cardSel) return;
+  const lastOf = method => [...(state.paiseDiye || [])].reverse().find(x => x.method === method && x.accountId);
+  const keepBank = bankSel.value || (lastOf('upi') || {}).accountId || '';
+  const keepCard = cardSel.value || (lastOf('card') || {}).accountId || '';
+  bankSel.innerHTML = state.banks.map(b => `<option value="${escapeHtml(b.id)}">${escapeHtml(b.name)} — ${formatINR(displayBankBalance(b))}</option>`).join('');
+  cardSel.innerHTML = state.cards.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)} — due ${formatINR(c.outstanding)}</option>`).join('');
+  if (keepBank && state.banks.some(b => b.id === keepBank)) bankSel.value = keepBank;
+  if (keepCard && state.cards.some(c => c.id === keepCard)) cardSel.value = keepCard;
+}
+function pdSyncMethodUI() {
+  const method = (document.querySelector('input[name="pdMethod"]:checked') || {}).value || 'cash';
+  document.getElementById('pdBankWrap')?.classList.toggle('hidden', method !== 'upi');
+  document.getElementById('pdCardWrap')?.classList.toggle('hidden', method !== 'card');
 }
 function resetPaiseDiyeForm() {
   _pdEditId = null;
@@ -2525,6 +2602,8 @@ function resetPaiseDiyeForm() {
   ['pdName', 'pdPurpose', 'pdAmount'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
   const cash = document.querySelector('input[name="pdMethod"][value="cash"]');
   if (cash) cash.checked = true;
+  pdPopulateAccountSelectors();
+  pdSyncMethodUI();
   const btn = document.getElementById('pdSubmitBtn');
   if (btn) btn.textContent = 'Paise Diye — Add Karo';
   const cancel = document.getElementById('pdCancelEditBtn');
@@ -2536,22 +2615,24 @@ function renderPaiseDiye() {
   const list = [...(state.paiseDiye || [])].sort((a, b) =>
     String(b.date).localeCompare(String(a.date)) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
   const total = list.reduce((s, x) => s + (Number(x.amount) || 0), 0);
-  const cashTotal = list.filter(x => x.method !== 'upi').reduce((s, x) => s + (Number(x.amount) || 0), 0);
-  const upiTotal = total - cashTotal;
+  const sumOf = m => list.filter(x => x.method === m).reduce((s, x) => s + (Number(x.amount) || 0), 0);
   totalEl.textContent = formatINR(total);
   document.getElementById('pdCount').textContent = list.length
-    ? `${list.length} ${list.length === 1 ? 'entry' : 'entries'} • Cash ${formatINR(cashTotal)} • UPI ${formatINR(upiTotal)}`
+    ? `${list.length} ${list.length === 1 ? 'entry' : 'entries'} • Cash ${formatINR(sumOf('cash'))} • UPI ${formatINR(sumOf('upi'))} • Card ${formatINR(sumOf('card'))}`
     : 'Abhi koi entry nahi hai';
   const wrap = document.getElementById('pdList');
   if (!list.length) {
     wrap.innerHTML = '<p class="py-8 text-center text-sm text-slate-500">Abhi kisi ko paise diye ki koi entry nahi hai.<br>Upar form bhar ke pehli entry add karo.</p>';
     return;
   }
-  wrap.innerHTML = list.map(x => `
+  wrap.innerHTML = list.map(x => {
+    const acct = x.method === 'cash' ? '' : getAccountInfo(x.accountId).name;
+    const badgeCls = x.method === 'upi' ? 'bg-indigo-50 text-indigo-700' : x.method === 'card' ? 'bg-violet-50 text-violet-700' : 'bg-emerald-50 text-emerald-700';
+    return `
     <div class="py-3 flex items-center justify-between gap-3 px-1">
       <div class="min-w-0">
         <p class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(x.name)}
-          <span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full ${x.method === 'upi' ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'}">${x.method === 'upi' ? 'UPI' : 'Cash'}</span>
+          <span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full ${badgeCls}">${pdMethodLabel(x)}${acct ? ' • ' + escapeHtml(acct) : ''}</span>
         </p>
         <p class="text-[11px] text-slate-500 truncate">${pdDisplayDate(x.date)}${x.purpose ? ' • ' + escapeHtml(x.purpose) : ''}</p>
       </div>
@@ -2560,33 +2641,50 @@ function renderPaiseDiye() {
         <button type="button" aria-label="Entry edit karo" data-pd-edit="${escapeHtml(x.id)}" class="p-1.5 text-slate-500 hover:text-indigo-600 rounded-lg"><i data-lucide="pencil" class="w-4 h-4"></i></button>
         <button type="button" aria-label="Entry delete karo" data-pd-del="${escapeHtml(x.id)}" class="p-1.5 text-slate-500 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   window.lucide?.createIcons();
 }
 function initPaiseDiye() {
   const form = document.getElementById('pdForm');
   if (!form) return;
   resetPaiseDiyeForm();
+  document.querySelectorAll('input[name="pdMethod"]').forEach(r => r.addEventListener('change', pdSyncMethodUI));
   form.addEventListener('submit', e => {
     e.preventDefault();
     const name = document.getElementById('pdName').value.trim();
     const purpose = document.getElementById('pdPurpose').value.trim();
     const amount = Math.abs(parseAmount(document.getElementById('pdAmount').value));
     const date = txDateKey(document.getElementById('pdDate').value) || localDateStr();
-    const method = (document.querySelector('input[name="pdMethod"]:checked') || {}).value === 'upi' ? 'upi' : 'cash';
+    const method = (document.querySelector('input[name="pdMethod"]:checked') || {}).value || 'cash';
+    const accountId = method === 'upi' ? document.getElementById('pdBank').value
+      : method === 'card' ? document.getElementById('pdCard').value : '';
     if (!name) { showToast('Jisko diya, uska naam likho.'); return; }
     if (!(amount > 0)) { showToast('Kitna diya, amount likho.'); return; }
+    if (method === 'upi' && !state.banks.some(b => b.id === accountId)) { showToast('Kaun se bank se kata, wo bank select karo.'); return; }
+    if (method === 'card' && !state.cards.some(c => c.id === accountId)) { showToast('Kaun se card se diya, wo card select karo.'); return; }
+    let entry;
+    let removedTx = null;
     if (_pdEditId) {
-      const x = state.paiseDiye.find(v => String(v.id) === String(_pdEditId));
-      if (x) Object.assign(x, { date, name, purpose, amount, method });
-      showToast('Entry update ho gayi.');
+      entry = state.paiseDiye.find(v => String(v.id) === String(_pdEditId));
+      if (!entry) { resetPaiseDiyeForm(); return; }
+      removedTx = pdDetachTx(entry); /* purana deduction pehle wapas */
+      Object.assign(entry, { date, name, purpose, amount, method, accountId, txId: null });
     } else {
-      state.paiseDiye.push({ id: 'pd_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), date, name, purpose, amount, method, createdAt: Date.now() });
-      showToast(`${name} ko ${formatINR(amount)} (${method === 'upi' ? 'UPI' : 'Cash'}) add ho gaya.`);
+      entry = { id: 'pd_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), date, name, purpose, amount, method, accountId, txId: null, createdAt: Date.now() };
+      state.paiseDiye.push(entry);
     }
+    const newTx = pdAttachTx(entry); /* UPI: bank debit, Card: outstanding+, Cash: kuch nahi */
     saveState();
+    if (removedTx) deleteTxFromSheet(removedTx);
+    if (newTx) pushTxToSheet(newTx);
+    if (removedTx || newTx) pushStateToSheet(); /* kata hua balance Sheet me bhi jaye, sync par double na kate */
+    renderOverview(); renderAccounts();
     resetPaiseDiyeForm(); /* date phir automatic aaj ki */
     renderPaiseDiye();
+    showToast(method === 'cash'
+      ? `${name} ko ${formatINR(amount)} Cash add ho gaya — balance nahi kata.`
+      : `${name} ko ${formatINR(amount)} ${pdMethodLabel(entry)} se kata — ${getAccountInfo(accountId).name} update ho gaya.`);
   });
   document.getElementById('pdCancelEditBtn').addEventListener('click', resetPaiseDiyeForm);
   document.getElementById('pdList').addEventListener('click', e => {
@@ -2600,8 +2698,12 @@ function initPaiseDiye() {
       document.getElementById('pdName').value = x.name;
       document.getElementById('pdPurpose').value = x.purpose || '';
       document.getElementById('pdAmount').value = x.amount;
-      const radio = document.querySelector(`input[name="pdMethod"][value="${x.method === 'upi' ? 'upi' : 'cash'}"]`);
+      const radio = document.querySelector(`input[name="pdMethod"][value="${x.method}"]`);
       if (radio) radio.checked = true;
+      pdPopulateAccountSelectors();
+      if (x.method === 'upi') document.getElementById('pdBank').value = x.accountId;
+      if (x.method === 'card') document.getElementById('pdCard').value = x.accountId;
+      pdSyncMethodUI();
       document.getElementById('pdSubmitBtn').textContent = 'Entry Update Karo';
       document.getElementById('pdCancelEditBtn').classList.remove('hidden');
       document.getElementById('pdName').focus();
@@ -2609,10 +2711,15 @@ function initPaiseDiye() {
     } else if (delBtn) {
       const x = state.paiseDiye.find(v => String(v.id) === String(delBtn.dataset.pdDel));
       if (!x) return;
-      if (!window.confirm(`Ye entry delete kar du? ${x.name} — ${formatINR(x.amount)} (${x.method === 'upi' ? 'UPI' : 'Cash'})`)) return;
+      const acctNote = x.method === 'cash' ? 'Cash entry hai, balance par asar nahi hoga.'
+        : `${getAccountInfo(x.accountId).name} me ${formatINR(x.amount)} wapas ho jayega.`;
+      if (!window.confirm(`Ye entry delete kar du? ${x.name} — ${formatINR(x.amount)} (${pdMethodLabel(x)}). ${acctNote}`)) return;
+      const removedTx = pdDetachTx(x); /* bank balance / card outstanding wapas */
       state.paiseDiye = state.paiseDiye.filter(v => String(v.id) !== String(x.id));
       if (_pdEditId === x.id) resetPaiseDiyeForm();
       saveState();
+      if (removedTx) { deleteTxFromSheet(removedTx); pushStateToSheet(); }
+      renderOverview(); renderAccounts();
       renderPaiseDiye();
       showToast('Entry delete ho gayi.');
     }

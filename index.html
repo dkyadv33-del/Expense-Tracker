@@ -20,7 +20,7 @@
     };
   </script>
   <script>try{var t=localStorage.getItem('mymoney_theme_v1');if(t==='dark'||(!t&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark');}catch(e){}</script>
-  <link rel="stylesheet" href="styles.css?v=20261227a" />
+  <link rel="stylesheet" href="styles.css?v=20261227b" />
 </head>
 <body class="text-slate-900 min-h-screen pb-24 xl:pb-10">
 
@@ -33,7 +33,7 @@
         </div>
         <div class="min-w-0">
           <h1 class="text-base font-bold tracking-tight text-slate-900 truncate">MyMoney Tracker</h1>
-          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · v2026-12-27a</p>
+          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · v2026-12-27b</p>
         </div>
       </div>
 
@@ -352,7 +352,7 @@
 
       <div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow">
         <h2 class="text-base font-bold text-slate-900">Paise Diye — Nayi Entry</h2>
-        <p class="text-xs text-slate-500 mt-0.5">Jisko paise diye hain, yahan likh do. Date automatic aaj ki aa jayegi. Ye sirf record hai — bank balance se kuch nahi katega.</p>
+        <p class="text-xs text-slate-500 mt-0.5">Jisko paise diye hain, yahan likh do. Date automatic aaj ki aa jayegi. Cash par balance nahi katega, UPI par bank se katega, Card par card ka due badhega.</p>
         <form id="pdForm" class="space-y-3 mt-4">
           <div class="grid grid-cols-2 gap-3">
             <div>
@@ -375,7 +375,7 @@
             </div>
             <div>
               <span class="block text-xs font-semibold text-slate-600 mb-1">Kaise Diya</span>
-              <div class="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl" role="radiogroup" aria-label="Kaise diya — Cash ya UPI">
+              <div class="grid grid-cols-3 gap-1 bg-slate-100 p-1 rounded-xl" role="radiogroup" aria-label="Kaise diya — Cash, UPI ya Card">
                 <label class="cursor-pointer">
                   <input type="radio" name="pdMethod" value="cash" class="peer sr-only" checked />
                   <span class="block text-center text-sm font-semibold py-1.5 rounded-lg text-slate-600 peer-checked:bg-white peer-checked:text-emerald-700 peer-checked:shadow-sm transition-all">Cash</span>
@@ -384,8 +384,20 @@
                   <input type="radio" name="pdMethod" value="upi" class="peer sr-only" />
                   <span class="block text-center text-sm font-semibold py-1.5 rounded-lg text-slate-600 peer-checked:bg-white peer-checked:text-indigo-700 peer-checked:shadow-sm transition-all">UPI</span>
                 </label>
+                <label class="cursor-pointer">
+                  <input type="radio" name="pdMethod" value="card" class="peer sr-only" />
+                  <span class="block text-center text-sm font-semibold py-1.5 rounded-lg text-slate-600 peer-checked:bg-white peer-checked:text-violet-700 peer-checked:shadow-sm transition-all">Card</span>
+                </label>
               </div>
             </div>
+          </div>
+          <div id="pdBankWrap" class="hidden">
+            <label for="pdBank" class="block text-xs font-semibold text-slate-600 mb-1">Kaun se bank se kata?</label>
+            <select id="pdBank" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
+          </div>
+          <div id="pdCardWrap" class="hidden">
+            <label for="pdCard" class="block text-xs font-semibold text-slate-600 mb-1">Kaun se card se diya?</label>
+            <select id="pdCard" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500"></select>
           </div>
           <div class="flex gap-2">
             <button id="pdSubmitBtn" type="submit" class="flex-1 bg-indigo-600 hover:bg-indigo-700 active:scale-[0.99] text-white font-semibold py-2.5 rounded-xl text-sm transition-all">Paise Diye — Add Karo</button>
@@ -858,6 +870,6 @@
     <span id="toastMsg">Saved!</span>
   </div>
 
-  <script src="app.js?v=20261227a"></script>
+  <script src="app.js?v=20261227b"></script>
 </body>
 </html>
