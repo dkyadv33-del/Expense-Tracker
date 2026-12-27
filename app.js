@@ -2641,6 +2641,53 @@ function pdPersonGroups(list) {
   /* Jis se zyada lena hai pehle; poora paid (baki 0) sabse baad me, phir bhi tappable */
   return [...map.values()].sort((a, b) => (b.baki - a.baki) || a.name.localeCompare(b.name));
 }
+function pdEntryCardHtml(x) {
+  const acct = x.method === 'cash' ? '' : getAccountInfo(x.accountId).name;
+  const badgeCls = x.method === 'upi' ? 'bg-indigo-50 text-indigo-700' : x.method === 'card' ? 'bg-violet-50 text-violet-700' : 'bg-emerald-50 text-emerald-700';
+  const paid = pdPaidTotal(x);
+  const baki = pdBaki(x);
+  const status = baki <= 0
+    ? '<span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">Paid \u2713</span>'
+    : paid > 0
+      ? `<span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700">Partial \u2022 Baki ${formatINR(baki)}</span>`
+      : `<span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-700">Baki ${formatINR(baki)}</span>`;
+  /* Wapas mila to entry ke neeche alag green card banta hai — "Wapas de diya" */
+  const repayCards = [...(x.repayments || [])]
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
+    .map(v => `
+      <div class="mt-2 ml-4 rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 shadow-sm">
+        <div class="flex items-center justify-between gap-2">
+          <p class="text-sm font-extrabold text-emerald-800 truncate">Wapas de diya: ${formatINR(v.amount)}</p>
+          <button type="button" aria-label="Wapas de diya card delete karo" data-pd-repay-del="${escapeHtml(x.id)}|${escapeHtml(v.id)}" class="p-1 text-emerald-400 hover:text-rose-600 rounded-lg shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+        </div>
+        <p class="text-[11px] font-medium text-emerald-700 truncate">${escapeHtml(x.name)} \u2022 ${pdDisplayDate(v.date)} \u2022 ${pdMethodLabel(v)}${v.method === 'cash' ? '' : ' \u2022 ' + escapeHtml(getAccountInfo(v.accountId).name)}</p>
+      </div>`).join('');
+  return `
+  <div class="py-3 px-1">
+    <div class="flex items-center justify-between gap-3">
+      <div class="min-w-0">
+        <p class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(x.name)}
+          <span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full ${badgeCls}">${pdMethodLabel(x)}${acct ? ' \u2022 ' + escapeHtml(acct) : ''}</span>${status}
+        </p>
+        <p class="text-[11px] text-slate-500 truncate">${pdDisplayDate(x.date)}${x.purpose ? ' \u2022 ' + escapeHtml(x.purpose) : ''}${paid > 0 ? ` \u2022 Wapas mila ${formatINR(paid)}` : ''}</p>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <span class="font-bold text-sm text-rose-600 mr-1">-${formatINR(x.amount)}</span>
+        <button type="button" aria-label="Entry delete karo" data-pd-del="${escapeHtml(x.id)}" class="p-1.5 text-slate-500 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+      </div>
+    </div>
+    ${baki > 0
+      ? `<div class="mt-2 rounded-xl bg-amber-50 border border-amber-100 px-3 py-2">
+           <p class="text-base font-extrabold text-amber-800">Baki: ${formatINR(baki)}</p>
+           <p class="text-[11px] font-medium text-amber-700">Diya ${formatINR(x.amount)} \u2022 Wapas mila ${formatINR(paid)}</p>
+         </div>`
+      : `<div class="mt-2 rounded-xl bg-emerald-50 border border-emerald-100 px-3 py-2">
+           <p class="text-sm font-extrabold text-emerald-700">Sab wapas de diya \u2713</p>
+           <p class="text-[11px] font-medium text-emerald-600">Diya ${formatINR(x.amount)} \u2022 Wapas mila ${formatINR(paid)}</p>
+         </div>`}
+    ${repayCards}
+  </div>`;
+}
 function renderPaiseDiye() {
   const totalEl = document.getElementById('pdTotal');
   if (!totalEl) return;
@@ -2656,93 +2703,60 @@ function renderPaiseDiye() {
   if (paidEl) paidEl.textContent = formatINR(paidTotal);
   if (bakiEl) bakiEl.textContent = formatINR(bakiTotal);
   document.getElementById('pdCount').textContent = list.length
-    ? `${list.length} ${list.length === 1 ? 'entry' : 'entries'} • Cash ${formatINR(sumOf('cash'))} • UPI ${formatINR(sumOf('upi'))} • Card ${formatINR(sumOf('card'))}`
+    ? `${list.length} ${list.length === 1 ? 'entry' : 'entries'} \u2022 Cash ${formatINR(sumOf('cash'))} \u2022 UPI ${formatINR(sumOf('upi'))} \u2022 Card ${formatINR(sumOf('card'))}`
     : 'Abhi koi entry nahi hai';
   const wrap = document.getElementById('pdList');
-  const tabsEl = document.getElementById('pdPersonTabs');
   const summaryEl = document.getElementById('pdPersonSummary');
   const groups = pdPersonGroups(list);
   if (_pdSelectedPerson && !groups.some(g => g.key === _pdSelectedPerson)) _pdSelectedPerson = '';
-  const chipCls = active => `shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition-all active:scale-95 ${active ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm' : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300'}`;
-  if (tabsEl) {
-    tabsEl.innerHTML = `<button type="button" role="tab" aria-selected="${!_pdSelectedPerson}" data-pd-person="" class="${chipCls(!_pdSelectedPerson)}">Sab${bakiTotal > 0 ? ` • Wapas lena hai ${formatINR(bakiTotal)}` : ''}</button>`
-      + groups.map(g => `<button type="button" role="tab" aria-selected="${_pdSelectedPerson === g.key}" data-pd-person="${escapeHtml(g.key)}" class="${chipCls(_pdSelectedPerson === g.key)}">${escapeHtml(g.name)}${g.baki > 0 ? ` • Baki ${formatINR(g.baki)}` : ' • Paid ✓'}</button>`).join('');
-  }
   const sel = groups.find(g => g.key === _pdSelectedPerson);
-  if (summaryEl) {
-    if (sel) {
-      summaryEl.classList.remove('hidden');
-      summaryEl.innerHTML = `
-      <div class="rounded-2xl bg-indigo-50 border border-indigo-100 px-4 py-3 mb-1">
-        <p class="text-sm font-extrabold text-slate-900">${escapeHtml(sel.name)} ka hisaab <span class="text-[11px] font-semibold text-slate-500">(${sel.count} ${sel.count === 1 ? 'entry' : 'entries'})</span></p>
-        <div class="grid grid-cols-3 gap-2 mt-2 text-center">
-          <div class="rounded-xl bg-white px-2 py-2"><p class="text-[10px] font-semibold text-slate-500">Total Diya</p><p class="text-sm font-extrabold text-slate-900">${formatINR(sel.diya)}</p></div>
-          <div class="rounded-xl bg-white px-2 py-2"><p class="text-[10px] font-semibold text-slate-500">Wapas Mila</p><p class="text-sm font-extrabold text-emerald-700">${formatINR(sel.wapas)}</p></div>
-          <div class="rounded-xl bg-amber-50 ring-1 ring-amber-200 px-2 py-2"><p class="text-[10px] font-bold text-amber-700">Baki</p><p class="text-base font-extrabold text-amber-800">${formatINR(sel.baki)}</p></div>
-        </div>
-        ${sel.baki <= 0 ? '<p class="text-xs font-bold text-emerald-700 mt-2">Sab wapas de diya ✓</p>' : ''}
-      </div>`;
-    } else {
-      summaryEl.classList.add('hidden');
-      summaryEl.innerHTML = '';
-    }
-  }
   if (!list.length) {
+    if (summaryEl) { summaryEl.classList.add('hidden'); summaryEl.innerHTML = ''; }
     wrap.innerHTML = '<p class="py-8 text-center text-sm text-slate-500">Abhi kisi ko paise diye ki koi entry nahi hai.<br>Upar form bhar ke pehli entry add karo.</p>';
     return;
   }
-  const visible = _pdSelectedPerson ? list.filter(x => pdPersonKey(x.name) === _pdSelectedPerson) : list;
-  wrap.innerHTML = visible.map(x => {
-    const acct = x.method === 'cash' ? '' : getAccountInfo(x.accountId).name;
-    const badgeCls = x.method === 'upi' ? 'bg-indigo-50 text-indigo-700' : x.method === 'card' ? 'bg-violet-50 text-violet-700' : 'bg-emerald-50 text-emerald-700';
-    const paid = pdPaidTotal(x);
-    const baki = pdBaki(x);
-    const status = baki <= 0
-      ? '<span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-700">Paid ✓</span>'
-      : paid > 0
-        ? `<span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-700">Partial • Baki ${formatINR(baki)}</span>`
-        : `<span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-rose-50 text-rose-700">Baki ${formatINR(baki)}</span>`;
-    /* Wapas mila to entry ke neeche alag green card banta hai — "Wapas de diya" */
-    const repayCards = [...(x.repayments || [])]
-      .sort((a, b) => String(a.date).localeCompare(String(b.date)) || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0))
-      .map(v => `
-        <div class="mt-2 ml-4 rounded-2xl bg-emerald-50 border border-emerald-200 px-3.5 py-2.5 shadow-sm">
-          <div class="flex items-center justify-between gap-2">
-            <p class="text-sm font-extrabold text-emerald-800 truncate">Wapas de diya: ${formatINR(v.amount)}</p>
-            <button type="button" aria-label="Wapas de diya card delete karo" data-pd-repay-del="${escapeHtml(x.id)}|${escapeHtml(v.id)}" class="p-1 text-emerald-400 hover:text-rose-600 rounded-lg shrink-0"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-          </div>
-          <p class="text-[11px] font-medium text-emerald-700 truncate">${escapeHtml(x.name)} • ${pdDisplayDate(v.date)} • ${pdMethodLabel(v)}${v.method === 'cash' ? '' : ' • ' + escapeHtml(getAccountInfo(v.accountId).name)}</p>
-        </div>`).join('');
-    return `
-    <div class="py-3 px-1">
-      <div class="flex items-center justify-between gap-3">
-        <div class="min-w-0">
-          <p class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(x.name)}
-            <span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full ${badgeCls}">${pdMethodLabel(x)}${acct ? ' • ' + escapeHtml(acct) : ''}</span>${status}
-          </p>
-          <p class="text-[11px] text-slate-500 truncate">${pdDisplayDate(x.date)}${x.purpose ? ' • ' + escapeHtml(x.purpose) : ''}${paid > 0 ? ` • Wapas mila ${formatINR(paid)}` : ''}</p>
-        </div>
-        <div class="flex items-center gap-1 shrink-0">
-          <span class="font-bold text-sm text-rose-600 mr-1">-${formatINR(x.amount)}</span>
-          ${baki > 0 ? `<button type="button" data-pd-paid="${escapeHtml(x.id)}" class="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-[11px] font-bold rounded-lg transition-all">Paid</button>` : ''}
-          <button type="button" aria-label="Entry delete karo" data-pd-del="${escapeHtml(x.id)}" class="p-1.5 text-slate-500 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
-        </div>
+  if (!sel) {
+    /* Main view: har naam ka card — naam par click karo, uski poori list khulegi.
+       Paid kisi entry/amount par NAHI hai, sirf naam ke saath uske page par hai. */
+    if (summaryEl) { summaryEl.classList.add('hidden'); summaryEl.innerHTML = ''; }
+    wrap.innerHTML = groups.map(g => `
+    <button type="button" data-pd-person="${escapeHtml(g.key)}" class="w-full text-left py-3 px-1 flex items-center justify-between gap-3 active:scale-[0.99] transition-all">
+      <span class="min-w-0">
+        <span class="block text-base font-extrabold text-slate-900 truncate">${escapeHtml(g.name)}</span>
+        <span class="block text-[11px] font-medium text-slate-500">${g.count} ${g.count === 1 ? 'entry' : 'entries'} \u2022 Total Diya ${formatINR(g.diya)}${g.wapas > 0 ? ` \u2022 Wapas mila ${formatINR(g.wapas)}` : ''}</span>
+      </span>
+      <span class="flex items-center gap-2 shrink-0">
+        ${g.baki > 0
+          ? `<span class="text-right"><span class="block text-[10px] font-bold text-amber-700">Baki</span><span class="block text-base font-extrabold text-amber-800">${formatINR(g.baki)}</span></span>`
+          : '<span class="text-sm font-extrabold text-emerald-700">Paid \u2713</span>'}
+        <i data-lucide="chevron-right" class="w-5 h-5 text-slate-400"></i>
+      </span>
+    </button>`).join('');
+    window.lucide?.createIcons();
+    return;
+  }
+  /* Person view: upar naam ke saath hi ek Paid button, neeche uski poori list */
+  if (summaryEl) {
+    summaryEl.classList.remove('hidden');
+    summaryEl.innerHTML = `
+    <div class="rounded-2xl bg-indigo-50 border border-indigo-100 px-4 py-3 mb-1">
+      <button type="button" data-pd-person="" class="text-xs font-bold text-indigo-700 active:scale-95 transition-all">\u2190 Sab</button>
+      <div class="flex items-center justify-between gap-3 mt-1">
+        <p class="text-lg font-extrabold text-slate-900 truncate">${escapeHtml(sel.name)}</p>
+        ${sel.baki > 0 ? `<button type="button" data-pd-person-paid="${escapeHtml(sel.key)}" class="shrink-0 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-sm font-extrabold rounded-xl transition-all">Paid</button>` : '<span class="shrink-0 text-sm font-extrabold text-emerald-700">Paid \u2713</span>'}
       </div>
-      ${baki > 0
-        ? `<div class="mt-2 rounded-xl bg-amber-50 border border-amber-100 px-3 py-2">
-             <p class="text-base font-extrabold text-amber-800">Baki: ${formatINR(baki)}</p>
-             <p class="text-[11px] font-medium text-amber-700">Diya ${formatINR(x.amount)} • Wapas mila ${formatINR(paid)}</p>
-           </div>`
-        : `<div class="mt-2 rounded-xl bg-emerald-50 border border-emerald-100 px-3 py-2">
-             <p class="text-sm font-extrabold text-emerald-700">Sab wapas de diya ✓</p>
-             <p class="text-[11px] font-medium text-emerald-600">Diya ${formatINR(x.amount)} • Wapas mila ${formatINR(paid)}</p>
-           </div>`}
-      ${repayCards}
+      <div class="grid grid-cols-3 gap-2 mt-2 text-center">
+        <div class="rounded-xl bg-white px-2 py-2"><p class="text-[10px] font-semibold text-slate-500">Total Diya</p><p class="text-sm font-extrabold text-slate-900">${formatINR(sel.diya)}</p></div>
+        <div class="rounded-xl bg-white px-2 py-2"><p class="text-[10px] font-semibold text-slate-500">Wapas Mila</p><p class="text-sm font-extrabold text-emerald-700">${formatINR(sel.wapas)}</p></div>
+        <div class="rounded-xl bg-amber-50 ring-1 ring-amber-200 px-2 py-2"><p class="text-[10px] font-bold text-amber-700">Baki</p><p class="text-base font-extrabold text-amber-800">${formatINR(sel.baki)}</p></div>
+      </div>
+      ${sel.baki <= 0 ? '<p class="text-xs font-bold text-emerald-700 mt-2">Sab wapas de diya \u2713</p>' : ''}
     </div>`;
-  }).join('');
+  }
+  wrap.innerHTML = list.filter(x => pdPersonKey(x.name) === sel.key).map(pdEntryCardHtml).join('');
   window.lucide?.createIcons();
 }
-let _pdPaidEntryId = null;
+let _pdPaidPersonKey = null;
 let _pdPaidBaki = 0;
 function pdUpdatePaidBakiPreview() {
   const nowEl = document.getElementById('pdPaidBakiNow');
@@ -2757,19 +2771,28 @@ function pdSyncPaidMethodUI() {
   document.getElementById('pdPaidBankWrap')?.classList.toggle('hidden', method !== 'upi');
   document.getElementById('pdPaidCardWrap')?.classList.toggle('hidden', method !== 'card');
 }
-function openPdPaidModal(entry) {
-  _pdPaidEntryId = entry.id;
+function pdPersonEntriesOldestFirst(key) {
+  return (state.paiseDiye || []).filter(x => pdPersonKey(x.name) === key)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)) || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0));
+}
+function openPdPaidModal(key) {
+  const entries = pdPersonEntriesOldestFirst(key);
+  if (!entries.length) return;
+  const name = String(entries[entries.length - 1].name).trim();
+  const diya = entries.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
+  _pdPaidPersonKey = key;
+  _pdPaidBaki = round2(entries.reduce((sum, x) => sum + pdBaki(x), 0));
   pdPopulateAccountSelectors();
-  document.getElementById('pdPaidTitle').textContent = `${entry.name} — Kitna wapas kara?`;
-  document.getElementById('pdPaidSub').textContent = `Diya tha ${formatINR(entry.amount)} (${pdDisplayDate(entry.date)}) • Baki ${formatINR(pdBaki(entry))}`;
-  document.getElementById('pdPaidDate').value = localDateStr(); /* kab diya — automatic aaj */
-  document.getElementById('pdPaidAmount').value = pdBaki(entry); /* kitna diya — baki prefill */
-  _pdPaidBaki = pdBaki(entry);
+  document.getElementById('pdPaidTitle').textContent = `${name} \u2014 Kitna wapas kara?`;
+  document.getElementById('pdPaidSub').textContent = `Total diya tha ${formatINR(diya)} \u2022 Baki ${formatINR(_pdPaidBaki)}`;
+  document.getElementById('pdPaidDate').value = localDateStr(); /* kab wapas kara — automatic aaj */
+  document.getElementById('pdPaidAmount').value = _pdPaidBaki; /* kitna wapas kara — poora baki prefill */
   pdUpdatePaidBakiPreview();
-  const radio = document.querySelector(`input[name="pdPaidMethod"][value="${entry.method}"]`);
+  const last = entries[entries.length - 1];
+  const radio = document.querySelector(`input[name="pdPaidMethod"][value="${last.method}"]`);
   if (radio) radio.checked = true;
-  if (entry.method === 'upi') document.getElementById('pdPaidBank').value = entry.accountId;
-  if (entry.method === 'card') document.getElementById('pdPaidCard').value = entry.accountId;
+  if (last.method === 'upi') document.getElementById('pdPaidBank').value = last.accountId;
+  if (last.method === 'card') document.getElementById('pdPaidCard').value = last.accountId;
   pdSyncPaidMethodUI();
   const m = document.getElementById('pdPaidModal');
   m.classList.remove('hidden'); m.classList.add('flex');
@@ -2777,7 +2800,7 @@ function openPdPaidModal(entry) {
 function closePdPaidModal() {
   const m = document.getElementById('pdPaidModal');
   m.classList.add('hidden'); m.classList.remove('flex');
-  _pdPaidEntryId = null;
+  _pdPaidPersonKey = null;
 }
 function initPaiseDiye() {
   const form = document.getElementById('pdForm');
@@ -2787,37 +2810,52 @@ function initPaiseDiye() {
   document.querySelectorAll('input[name="pdPaidMethod"]').forEach(r => r.addEventListener('change', pdSyncPaidMethodUI));
   document.getElementById('pdPaidCloseBtn').addEventListener('click', closePdPaidModal);
   document.getElementById('pdPaidAmount').addEventListener('input', pdUpdatePaidBakiPreview);
-  document.getElementById('pdPersonTabs')?.addEventListener('click', e => {
-    const btn = e.target.closest('[data-pd-person]');
-    if (!btn) return;
-    _pdSelectedPerson = btn.dataset.pdPerson || '';
-    renderPaiseDiye();
+  document.getElementById('pdPersonSummary')?.addEventListener('click', e => {
+    const paidBtn = e.target.closest('[data-pd-person-paid]');
+    if (paidBtn) { openPdPaidModal(paidBtn.dataset.pdPersonPaid); return; }
+    const backBtn = e.target.closest('[data-pd-person]');
+    if (backBtn) { _pdSelectedPerson = ''; renderPaiseDiye(); }
   });
   document.getElementById('pdPaidForm').addEventListener('submit', e => {
     e.preventDefault();
-    const entry = state.paiseDiye.find(v => String(v.id) === String(_pdPaidEntryId));
-    if (!entry) { closePdPaidModal(); return; }
+    const entries = pdPersonEntriesOldestFirst(_pdPaidPersonKey || '');
+    if (!entries.length) { closePdPaidModal(); return; }
+    const name = String(entries[entries.length - 1].name).trim();
+    const totalBaki = round2(entries.reduce((sum, x) => sum + pdBaki(x), 0));
     const amount = Math.abs(parseAmount(document.getElementById('pdPaidAmount').value));
     const date = txDateKey(document.getElementById('pdPaidDate').value) || localDateStr();
     const method = (document.querySelector('input[name="pdPaidMethod"]:checked') || {}).value || 'cash';
     const accountId = method === 'upi' ? document.getElementById('pdPaidBank').value
       : method === 'card' ? document.getElementById('pdPaidCard').value : '';
     if (!(amount > 0)) { showToast('Kitna wapas kara, amount likho.'); return; }
-    if (amount > pdBaki(entry) + 0.01) { showToast(`Baki sirf ${formatINR(pdBaki(entry))} hai — usse zyada Paid nahi hoga.`); return; }
+    if (amount > totalBaki + 0.01) { showToast(`Baki sirf ${formatINR(totalBaki)} hai — usse zyada Paid nahi hoga.`); return; }
     if (method === 'upi' && !state.banks.some(b => b.id === accountId)) { showToast('Kaun se bank me wapas aaya, wo bank select karo.'); return; }
     if (method === 'card' && !state.cards.some(c => c.id === accountId)) { showToast('Kaun se card me wapas aaya, wo card select karo.'); return; }
-    const repay = { id: 'pdr_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), date, amount, method, accountId, txId: null, name: entry.name, createdAt: Date.now() };
-    entry.repayments = entry.repayments || [];
-    entry.repayments.push(repay);
-    const tx = pdAttachRepayment(entry, repay); /* UPI: bank+, Card: due kam, Cash: kuch nahi */
+    /* Naam ke total baki se minus: sabse purani entry pehle (FIFO), har hisse ka
+       "Wapas de diya" card usi entry ke neeche banta hai, balance credit exact rehta hai */
+    let left = round2(amount);
+    const txs = [];
+    for (const entry of entries) {
+      if (left <= 0.004) break;
+      const piece = round2(Math.min(pdBaki(entry), left));
+      if (piece <= 0) continue;
+      const repay = { id: 'pdr_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), date, amount: piece, method, accountId, txId: null, name: entry.name, createdAt: Date.now() };
+      entry.repayments = entry.repayments || [];
+      entry.repayments.push(repay);
+      const tx = pdAttachRepayment(entry, repay); /* UPI: bank+, Card: due kam, Cash: kuch nahi */
+      if (tx) txs.push(tx);
+      left = round2(left - piece);
+    }
     saveState();
-    if (tx) { pushTxToSheet(tx); pushStateToSheet(); }
+    txs.forEach(tx => pushTxToSheet(tx));
+    if (txs.length) pushStateToSheet();
     renderOverview(); renderAccounts();
     closePdPaidModal();
     renderPaiseDiye();
-    showToast(pdBaki(entry) <= 0
-      ? `${entry.name} ne sab wapas de diya ✓ Neeche card ban gaya.`
-      : `${entry.name} ne ${formatINR(amount)} wapas de diya — Baki ${formatINR(pdBaki(entry))}.`);
+    const newBaki = round2(totalBaki - amount);
+    showToast(newBaki <= 0
+      ? `${name} ne sab wapas de diya \u2713 Neeche card ban gaya.`
+      : `${name} ne ${formatINR(amount)} wapas de diya — Baki ${formatINR(newBaki)}.`);
   });
   form.addEventListener('submit', e => {
     e.preventDefault();
@@ -2847,11 +2885,11 @@ function initPaiseDiye() {
   });
   document.getElementById('pdList').addEventListener('click', e => {
     const delBtn = e.target.closest('[data-pd-del]');
-    const paidBtn = e.target.closest('[data-pd-paid]');
     const repayDelBtn = e.target.closest('[data-pd-repay-del]');
-    if (paidBtn) {
-      const x = state.paiseDiye.find(v => String(v.id) === String(paidBtn.dataset.pdPaid));
-      if (x) openPdPaidModal(x);
+    const personBtn = e.target.closest('[data-pd-person]');
+    if (personBtn) {
+      _pdSelectedPerson = personBtn.dataset.pdPerson || '';
+      renderPaiseDiye();
       return;
     }
     if (repayDelBtn) {
