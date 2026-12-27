@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2026-12-23a'; /* cache-bust: index.html me app.js?v= isi se match kare */
+const APP_VERSION = '2026-12-27a'; /* cache-bust: index.html me app.js?v= isi se match kare */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -139,7 +139,7 @@ const ACCOUNT_NAME_TO_ID = {
   'Personal Loan': 'personal_loan'
 };
 
-const VALID_TABS = ['overview', 'accounts', 'loans', 'parser', 'history', 'carloan', 'closed'];
+const VALID_TABS = ['overview', 'accounts', 'loans', 'parser', 'history', 'carloan', 'closed', 'paisediye'];
 const AXIS_SHARED_IDS = ['axis_flipkart', 'axis_neo', 'axis_amaze'];
 
 let state = {
@@ -158,6 +158,7 @@ let state = {
   transactions: [],
   carLoan: null,
   paidMarks: {}, /* {key:{month,amount,name,stmt}} — Paid button se mark, is month paid */
+  paiseDiye: [], /* jinko paise diye — sirf record, kisi bank balance se auto-debit nahi */
   histSearch: '',
   histType: 'all',
   histPeriod: null,
@@ -475,6 +476,15 @@ function normalizeStateData(p) {
     loans: clean(p.loans, ['outstanding','emi','totalMonths','remMonths','totalPaid']),
     transactions: Array.isArray(p.transactions) ? p.transactions.filter(t => t && typeof t === 'object').map(t => ({ ...t, type: normTxType(t.type), amount: Math.abs(parseAmount(t.amount)) })) : undefined,
     paidMarks: (p.paidMarks && typeof p.paidMarks === 'object' && !Array.isArray(p.paidMarks)) ? p.paidMarks : undefined,
+    paiseDiye: Array.isArray(p.paiseDiye) ? p.paiseDiye.filter(x => x && typeof x === 'object').map(x => ({
+      id: String(x.id || ('pd_' + Math.random().toString(36).slice(2, 10))),
+      date: txDateKey(x.date) || localDateStr(),
+      name: String(x.name || '').trim(),
+      purpose: String(x.purpose || '').trim(),
+      amount: Math.abs(parseAmount(x.amount)),
+      method: String(x.method || '').toLowerCase() === 'upi' ? 'upi' : 'cash',
+      createdAt: Number(x.createdAt) || 0
+    })).filter(x => x.name && x.amount > 0) : undefined,
     sliceLimit: p.sliceLimit, carLoan: (p.carLoan && typeof p.carLoan === 'object') ? p.carLoan : (p.carLoan === null ? null : undefined)
   };
 }
@@ -501,6 +511,7 @@ function loadState() {
       if (Number(p.sliceLimit) > 0) state.sliceLimit = Number(p.sliceLimit);
       if (p.carLoan !== undefined) state.carLoan = p.carLoan;
       if (p.paidMarks) state.paidMarks = p.paidMarks;
+      if (Array.isArray(p.paiseDiye)) state.paiseDiye = p.paiseDiye;
       if (p.carLoanSettledBy) state.carLoanSettledBy = p.carLoanSettledBy;
       if (fixKnownCardSpendMisclassification()) saveState();
     }
@@ -517,6 +528,7 @@ function saveState() {
       transactions: state.transactions,
       carLoan: state.carLoan,
       paidMarks: state.paidMarks,
+      paiseDiye: state.paiseDiye,
       carLoanSettledBy: state.carLoanSettledBy
     }));
   } catch (e) { try { showToast('Local save fail — storage full ho sakta hai. Export kar lo.'); } catch (e2) {} }
@@ -611,9 +623,14 @@ function bankBalanceNote(b) {
   return raw < 0 ? `<p class="text-[10px] font-semibold text-amber-700">Data me ${formatINR(raw)} dikh raha hai — koi debit galat bank me laga hoga, check karo. Balance minus nahi dikhaya gaya.</p>` : '';
 }
 /* 23 Dec 2026 ka ₹151 fuel IDFC credit card (ending 1253) se tha, automation ne
-   IDFC bank debit bana diya tha. Sirf wahi ek entry card me shift karo aur
-   balance/outstanding utna hi theek karo. Sheet me entry pehle se card par ho
-   to kuch mat karo — isiliye sync par dobara chalane se double nahi hota. */
+   IDFC bank debit bana diya tha. Yahan SIRF entry ko card par shift karo —
+   balance/outstanding ko haath mat lagao.
+   Wajah (27 Dec bug): pehle yahan bank.balance += 151 aur card.outstanding += 151
+   bhi hota tha. Corrected balance pushStateToSheet() se Sheet me chala jata tha,
+   par Sheet ki transaction row ab bhi idfc_bank par thi — isliye har agle sync par
+   ye fix phir +151 jod deta tha aur IDFC balance bar-bar badhta rehta tha.
+   Balance ka source of truth Sheet hai; classification theek karna hi kaafi hai
+   aur ye kitni bhi baar chale, balance kabhi nahi badlega (idempotent). */
 function fixKnownCardSpendMisclassification() {
   const t = state.transactions.find(x =>
     x.accountId === 'idfc_bank' && normTxType(x.type) === 'debit' &&
@@ -621,13 +638,9 @@ function fixKnownCardSpendMisclassification() {
     String(x.date || '').startsWith('2026-12-23') &&
     /haryana agro/i.test(String(x.merchant || '')));
   if (!t) return false;
-  const bank = state.banks.find(b => b.id === 'idfc_bank');
-  const card = state.cards.find(c => c.id === 'idfc_swyp');
-  if (!card) return false;
+  if (!state.cards.some(c => c.id === 'idfc_swyp')) return false;
   t.accountId = 'idfc_swyp';
   t.category = 'Travel & Fuel';
-  if (bank) bank.balance = round2((Number(bank.balance) || 0) + 151);
-  card.outstanding = round2((Number(card.outstanding) || 0) + 151);
   return true;
 }
 
@@ -1965,6 +1978,8 @@ async function syncFromGoogleSheet(showMsg = false) {
       if (showMsg) showToast('Sheet transactions khaali — local data delete nahi kiya.');
     }
 
+    /* paiseDiye Sheet sync se kabhi overwrite nahi hota — ye phone-local record hai,
+       Sheet payload me hai hi nahi, isliye sync ke baad bhi jaisa tha waisa rehta hai. */
     saveState();
     populateDropdowns();
     renderOverview();
@@ -1972,6 +1987,7 @@ async function syncFromGoogleSheet(showMsg = false) {
     renderLoans();
     renderHistory();
     renderCarLoan();
+    renderPaiseDiye();
     if (showMsg) showToast(`Synced ${state.transactions.length} entries & card limits!`);
   } catch (err) {
     if (showMsg) showToast('Sync failed — check Apps Script deployment');
@@ -2490,6 +2506,119 @@ function renderCarLoan() {
   window.lucide?.createIcons();
 }
 
+
+/* ---------------- Paise Diye (jinko paise diye — sirf record) ----------------
+   Ye tab sirf hisaab rakhta hai: kisi bank balance se auto-debit NAHI hota
+   (UPI kis bank se gaya, ye yahan pata nahi). Data phone-local hai
+   (localStorage), Sheet sync ise kabhi overwrite nahi karta. */
+let _pdEditId = null;
+function pdDisplayDate(iso) {
+  const k = txDateKey(iso);
+  if (!k) return escapeHtml(iso || '');
+  const [y, m, d] = k.split('-');
+  return `${d}-${m}-${y}`;
+}
+function resetPaiseDiyeForm() {
+  _pdEditId = null;
+  const dateEl = document.getElementById('pdDate');
+  if (dateEl) dateEl.value = localDateStr(); /* date hamesha automatic aaj ki */
+  ['pdName', 'pdPurpose', 'pdAmount'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+  const cash = document.querySelector('input[name="pdMethod"][value="cash"]');
+  if (cash) cash.checked = true;
+  const btn = document.getElementById('pdSubmitBtn');
+  if (btn) btn.textContent = 'Paise Diye — Add Karo';
+  const cancel = document.getElementById('pdCancelEditBtn');
+  if (cancel) cancel.classList.add('hidden');
+}
+function renderPaiseDiye() {
+  const totalEl = document.getElementById('pdTotal');
+  if (!totalEl) return;
+  const list = [...(state.paiseDiye || [])].sort((a, b) =>
+    String(b.date).localeCompare(String(a.date)) || (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
+  const total = list.reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  const cashTotal = list.filter(x => x.method !== 'upi').reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  const upiTotal = total - cashTotal;
+  totalEl.textContent = formatINR(total);
+  document.getElementById('pdCount').textContent = list.length
+    ? `${list.length} ${list.length === 1 ? 'entry' : 'entries'} • Cash ${formatINR(cashTotal)} • UPI ${formatINR(upiTotal)}`
+    : 'Abhi koi entry nahi hai';
+  const wrap = document.getElementById('pdList');
+  if (!list.length) {
+    wrap.innerHTML = '<p class="py-8 text-center text-sm text-slate-500">Abhi kisi ko paise diye ki koi entry nahi hai.<br>Upar form bhar ke pehli entry add karo.</p>';
+    return;
+  }
+  wrap.innerHTML = list.map(x => `
+    <div class="py-3 flex items-center justify-between gap-3 px-1">
+      <div class="min-w-0">
+        <p class="text-sm font-semibold text-slate-900 truncate">${escapeHtml(x.name)}
+          <span class="ml-1 align-middle text-[10px] font-bold px-1.5 py-0.5 rounded-full ${x.method === 'upi' ? 'bg-indigo-50 text-indigo-700' : 'bg-emerald-50 text-emerald-700'}">${x.method === 'upi' ? 'UPI' : 'Cash'}</span>
+        </p>
+        <p class="text-[11px] text-slate-500 truncate">${pdDisplayDate(x.date)}${x.purpose ? ' • ' + escapeHtml(x.purpose) : ''}</p>
+      </div>
+      <div class="flex items-center gap-1 shrink-0">
+        <span class="font-bold text-sm text-rose-600 mr-1">-${formatINR(x.amount)}</span>
+        <button type="button" aria-label="Entry edit karo" data-pd-edit="${escapeHtml(x.id)}" class="p-1.5 text-slate-500 hover:text-indigo-600 rounded-lg"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+        <button type="button" aria-label="Entry delete karo" data-pd-del="${escapeHtml(x.id)}" class="p-1.5 text-slate-500 hover:text-rose-600 rounded-lg"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+      </div>
+    </div>`).join('');
+  window.lucide?.createIcons();
+}
+function initPaiseDiye() {
+  const form = document.getElementById('pdForm');
+  if (!form) return;
+  resetPaiseDiyeForm();
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = document.getElementById('pdName').value.trim();
+    const purpose = document.getElementById('pdPurpose').value.trim();
+    const amount = Math.abs(parseAmount(document.getElementById('pdAmount').value));
+    const date = txDateKey(document.getElementById('pdDate').value) || localDateStr();
+    const method = (document.querySelector('input[name="pdMethod"]:checked') || {}).value === 'upi' ? 'upi' : 'cash';
+    if (!name) { showToast('Jisko diya, uska naam likho.'); return; }
+    if (!(amount > 0)) { showToast('Kitna diya, amount likho.'); return; }
+    if (_pdEditId) {
+      const x = state.paiseDiye.find(v => String(v.id) === String(_pdEditId));
+      if (x) Object.assign(x, { date, name, purpose, amount, method });
+      showToast('Entry update ho gayi.');
+    } else {
+      state.paiseDiye.push({ id: 'pd_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7), date, name, purpose, amount, method, createdAt: Date.now() });
+      showToast(`${name} ko ${formatINR(amount)} (${method === 'upi' ? 'UPI' : 'Cash'}) add ho gaya.`);
+    }
+    saveState();
+    resetPaiseDiyeForm(); /* date phir automatic aaj ki */
+    renderPaiseDiye();
+  });
+  document.getElementById('pdCancelEditBtn').addEventListener('click', resetPaiseDiyeForm);
+  document.getElementById('pdList').addEventListener('click', e => {
+    const editBtn = e.target.closest('[data-pd-edit]');
+    const delBtn = e.target.closest('[data-pd-del]');
+    if (editBtn) {
+      const x = state.paiseDiye.find(v => String(v.id) === String(editBtn.dataset.pdEdit));
+      if (!x) return;
+      _pdEditId = x.id;
+      document.getElementById('pdDate').value = txDateKey(x.date) || localDateStr();
+      document.getElementById('pdName').value = x.name;
+      document.getElementById('pdPurpose').value = x.purpose || '';
+      document.getElementById('pdAmount').value = x.amount;
+      const radio = document.querySelector(`input[name="pdMethod"][value="${x.method === 'upi' ? 'upi' : 'cash'}"]`);
+      if (radio) radio.checked = true;
+      document.getElementById('pdSubmitBtn').textContent = 'Entry Update Karo';
+      document.getElementById('pdCancelEditBtn').classList.remove('hidden');
+      document.getElementById('pdName').focus();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (delBtn) {
+      const x = state.paiseDiye.find(v => String(v.id) === String(delBtn.dataset.pdDel));
+      if (!x) return;
+      if (!window.confirm(`Ye entry delete kar du? ${x.name} — ${formatINR(x.amount)} (${x.method === 'upi' ? 'UPI' : 'Cash'})`)) return;
+      state.paiseDiye = state.paiseDiye.filter(v => String(v.id) !== String(x.id));
+      if (_pdEditId === x.id) resetPaiseDiyeForm();
+      saveState();
+      renderPaiseDiye();
+      showToast('Entry delete ho gayi.');
+    }
+  });
+}
+
 /* ---------------- Tab Persistence & Modals ---------------- */
 
 function switchTab(tabId) {
@@ -2518,6 +2647,7 @@ function switchTab(tabId) {
   if (safeTab === 'history') renderHistory();
   if (safeTab === 'carloan') renderCarLoan();
   if (safeTab === 'closed') renderClosedLoans();
+  if (safeTab === 'paisediye') { resetPaiseDiyeForm(); renderPaiseDiye(); }
   window.lucide?.createIcons();
 }
 
@@ -2605,6 +2735,7 @@ function downloadFile(content, filename, mime) {
 
 document.addEventListener('DOMContentLoaded', () => {
   loadState();
+  initPaiseDiye();
   populateDropdowns();
   const today = localDateStr();
   document.getElementById('pDate').value = today;
@@ -3252,7 +3383,7 @@ document.addEventListener('DOMContentLoaded', () => {
     downloadFile(rows.map(r => r.map(v => `"${String(v ?? '').replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`).join(',')).join('\n'), 'mymoney_expenses.csv', 'text/csv');
   });
   document.getElementById('exportJsonBtn').addEventListener('click', () => {
-    downloadFile(JSON.stringify({ sliceLimit: state.sliceLimit, banks: state.banks, cards: state.cards, loans: state.loans, transactions: state.transactions, carLoan: state.carLoan }, null, 2), 'mymoney_backup.json', 'application/json');
+    downloadFile(JSON.stringify({ sliceLimit: state.sliceLimit, banks: state.banks, cards: state.cards, loans: state.loans, transactions: state.transactions, carLoan: state.carLoan, paiseDiye: state.paiseDiye }, null, 2), 'mymoney_backup.json', 'application/json');
   });
   document.getElementById('importJsonInput').addEventListener('change', e => {
     const f = e.target.files[0]; if (!f) return;
@@ -3270,6 +3401,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (d.transactions) state.transactions = d.transactions;
         if (d.carLoan !== undefined) state.carLoan = d.carLoan;
         if (d.paidMarks && typeof d.paidMarks === 'object') state.paidMarks = { ...state.paidMarks, ...d.paidMarks }; /* local mark sync se na ude */
+        if (Array.isArray(d.paiseDiye)) state.paiseDiye = d.paiseDiye;
         saveState(); populateDropdowns(); renderOverview(); renderAccounts(); renderLoans(); renderHistory(); renderCarLoan(); pushStateToSheet();
         showToast('Backup restored — Sheet ko bhej diya, Sync karke confirm kar lo.');
       } catch (err) { showToast('Invalid JSON file'); }
