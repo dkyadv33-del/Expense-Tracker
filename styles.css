@@ -244,3 +244,170 @@ html.dark .mobile-nav-btn[aria-current="page"] { background: rgba(129,140,248,.2
 @media (prefers-reduced-motion: reduce) {
   #accountSpotlight.liquid-enter, #accountSpotlight.liquid-exit { animation: none !important; }
 }
+
+/* ============================================================
+   WHITE-BLUE PREMIUM DESIGN SYSTEM — v20270101b (2027-01-01)
+   7 methods: 1) Design tokens 2) 8pt grid 3) Type scale
+   4) 60-30-10 colour 5) Three.js hero 6) Scroll fade-in
+   7) Micro-interactions. Light = white-blue default;
+   dark mode toggle purana wala hi hai, toda nahi gaya.
+   ============================================================ */
+:root{
+  /* 60% — safed / halka neela background */
+  --wb-bg:#f3f8ff; --wb-bg-soft:#e8f1fe; --wb-sky-wash:#dbeafe;
+  /* 30% — white cards + deep royal blue */
+  --wb-surface:#ffffff; --wb-royal:#1d4ed8; --wb-royal-deep:#0b2a6b;
+  --wb-ink:#0a1f44; --wb-ink-soft:#3d5a8a; --wb-line:#d7e6fb;
+  /* 10% — blue accent */
+  --wb-accent:#2563eb; --wb-accent-bright:#0ea5e9; --wb-accent-soft:#eff6ff;
+  --wb-success:#059669; --wb-danger:#e11d48;
+  /* Eight Point Grid */
+  --sp-1:8px; --sp-2:16px; --sp-3:24px; --sp-4:32px; --sp-6:48px;
+  --radius-card:24px; --radius-ctl:16px;
+  --shadow-card:0 8px 32px rgba(29,78,216,.08),0 2px 8px rgba(11,42,107,.05);
+  --shadow-lift:0 16px 40px rgba(29,78,216,.16),0 4px 12px rgba(11,42,107,.08);
+  --ease-out:cubic-bezier(.22,1,.36,1);
+  --ease-spring:cubic-bezier(.34,1.56,.64,1);
+}
+/* Type scale (12/14/16/20/24/32) */
+.t-caption{font-size:12px;line-height:16px}
+.t-body{font-size:14px;line-height:20px}
+.t-body-lg{font-size:16px;line-height:24px}
+.t-title{font-size:20px;line-height:28px;font-weight:800;letter-spacing:-.01em}
+.t-display{font-size:32px;line-height:40px;font-weight:800;letter-spacing:-.02em}
+@media (min-width:640px){.t-display{font-size:40px;line-height:48px}}
+
+/* --- 60%: page background safed-halka neela --- */
+body{
+  color:var(--wb-ink);
+  background-color:var(--wb-bg);
+  background-image:
+    radial-gradient(at 0% 0%,rgba(147,197,253,.45) 0,transparent 52%),
+    radial-gradient(at 100% 0%,rgba(191,219,254,.5) 0,transparent 50%),
+    radial-gradient(at 85% 100%,rgba(186,230,253,.45) 0,transparent 52%),
+    linear-gradient(180deg,#fbfdff 0%,var(--wb-bg) 40%,var(--wb-bg-soft) 100%);
+}
+body::before{background:radial-gradient(circle,#93c5fd,#bfdbfe 55%,transparent 70%);opacity:.45}
+body::after{background:radial-gradient(circle,#bae6fd,#dbeafe 55%,transparent 70%);opacity:.45}
+.glass-nav{background:rgba(255,255,255,.86);border-color:var(--wb-line)!important;
+  box-shadow:0 4px 24px rgba(29,78,216,.07)}
+
+/* --- 30%: white cards, royal-blue headings --- */
+.card-shadow{
+  background:linear-gradient(160deg,rgba(255,255,255,.97),rgba(248,251,255,.92))!important;
+  border:1px solid var(--wb-line)!important;
+  border-radius:var(--radius-card);
+  box-shadow:var(--shadow-card),inset 0 1px 0 #fff;
+}
+.card-shadow:hover{box-shadow:var(--shadow-lift),inset 0 1px 0 #fff}
+.glass-inner{background:linear-gradient(160deg,rgba(255,255,255,.85),rgba(239,246,255,.7));
+  border:1px solid var(--wb-line)}
+.kpi-card:hover{border-color:rgba(37,99,235,.55)!important}
+.kpi-card-active{border-color:var(--wb-royal)!important;
+  box-shadow:0 0 0 2px rgba(37,99,235,.22),var(--shadow-lift)!important}
+main{padding-top:var(--sp-3)}
+.tab-panel>*+*{margin-top:var(--sp-3)}
+
+/* --- 10% accent: purane indigo/violet ko royal blue par map karo
+       (markup/logic same, sirf rang badla) --- */
+.bg-indigo-600,.bg-violet-600{background-color:var(--wb-royal)!important}
+.hover\:bg-indigo-700:hover,.hover\:bg-violet-700:hover{background-color:var(--wb-royal-deep)!important}
+.hover\:bg-indigo-100:hover{background-color:var(--wb-sky-wash)!important}
+.hover\:bg-indigo-50:hover{background-color:var(--wb-accent-soft)!important}
+.text-indigo-600,.text-indigo-700,.text-violet-600,.text-violet-700{color:var(--wb-royal)!important}
+.text-indigo-900,.text-indigo-800,.text-violet-900,.text-violet-800{color:var(--wb-royal-deep)!important}
+.bg-indigo-50,.bg-indigo-50\/70,.bg-violet-50{background-color:var(--wb-accent-soft)!important}
+.border-indigo-100,.border-indigo-200,.border-violet-200{border-color:var(--wb-line)!important}
+.focus\:ring-indigo-500:focus{--tw-ring-color:rgba(37,99,235,.55)!important}
+.from-indigo-600.to-violet-600,.from-violet-600.to-indigo-700,
+.from-indigo-600.to-violet-700,.from-violet-600.to-indigo-600{
+  background-image:linear-gradient(135deg,var(--wb-royal-deep) 0%,var(--wb-royal) 55%,var(--wb-accent-bright) 130%)!important}
+.mobile-nav-btn[aria-current="page"]{background:rgba(37,99,235,.12);color:var(--wb-royal)}
+button:focus-visible,a:focus-visible,select:focus-visible,input:focus-visible{
+  outline:2px solid rgba(37,99,235,.75);outline-offset:2px}
+input:focus,select:focus,textarea:focus{border-color:rgba(37,99,235,.6)!important;
+  box-shadow:0 0 0 4px rgba(37,99,235,.14)}
+
+/* --- Micro-interactions --- */
+button{transition:transform .16s var(--ease-spring),box-shadow .2s ease,background-color .2s ease,filter .2s ease}
+button:hover{filter:brightness(1.04)}
+button:active{transform:scale(.96)}
+.btn-primary{background:linear-gradient(135deg,var(--wb-royal),var(--wb-accent));color:#fff;
+  box-shadow:0 8px 24px rgba(37,99,235,.32)}
+.btn-primary:hover{box-shadow:0 12px 32px rgba(37,99,235,.42);transform:translateY(-1px)}
+.btn-primary:active{transform:scale(.97)}
+@keyframes successPop{0%{transform:scale(1)}35%{transform:scale(1.06)}100%{transform:scale(1)}}
+.btn-success{animation:successPop .45s var(--ease-spring);background:var(--wb-success)!important;color:#fff!important}
+#toast{transition:opacity .25s ease,transform .25s var(--ease-out)}
+@keyframes toastIn{from{opacity:0;transform:translate(-50%,-8px)}to{opacity:1;transform:translate(-50%,0)}}
+#toast:not(.hidden){animation:toastIn .28s var(--ease-out) both}
+@keyframes tpPop{0%{opacity:0;transform:scale(.94) translateY(10px)}100%{opacity:1;transform:scale(1) translateY(0)}}
+.tp-pop{animation:tpPop .34s var(--ease-spring) both}
+@keyframes tpRise{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:translateY(0)}}
+.tp-rise{animation:tpRise .4s var(--ease-out) both}
+
+/* --- Scroll fade-in (IntersectionObserver; GSAP ScrollTrigger jaisa) --- */
+.reveal{opacity:0;transform:translateY(18px)}
+.reveal.reveal-in{opacity:1;transform:none;
+  transition:opacity .55s var(--ease-out),transform .55s var(--ease-out)}
+
+/* --- Three.js hero (canvas peeche, numbers/text saaf upar) --- */
+.hero-wrap{position:relative;overflow:hidden;border-radius:28px;
+  background:linear-gradient(130deg,var(--wb-royal-deep) 0%,var(--wb-royal) 58%,#0284c7 125%);
+  box-shadow:0 20px 48px rgba(11,42,107,.28);isolation:isolate}
+#heroCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;opacity:.85;z-index:0}
+.hero-content{position:relative;z-index:1;padding:var(--sp-3)}
+@media (min-width:640px){.hero-content{padding:var(--sp-4)}}
+.hero-chip{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.16);
+  border:1px solid rgba(255,255,255,.35);color:#e0f2fe;border-radius:999px;
+  padding:4px 12px;font-size:12px;font-weight:700;backdrop-filter:blur(8px)}
+.hero-btn{display:inline-flex;align-items:center;gap:8px;border-radius:var(--radius-ctl);
+  padding:10px 16px;font-size:14px;font-weight:700;min-height:44px}
+.hero-btn-solid{background:#fff;color:var(--wb-royal-deep);box-shadow:0 8px 24px rgba(2,20,60,.35)}
+.hero-btn-ghost{background:rgba(255,255,255,.14);color:#fff;border:1px solid rgba(255,255,255,.4);backdrop-filter:blur(8px)}
+
+/* --- Trip / Party --- */
+.tp-member-card{border-radius:var(--radius-card);padding:var(--sp-2);
+  background:linear-gradient(160deg,#fff,#f4f9ff);border:1px solid var(--wb-line);
+  box-shadow:var(--shadow-card)}
+.tp-avatar{width:44px;height:44px;border-radius:16px;display:flex;align-items:center;justify-content:center;
+  font-weight:800;color:#fff;background:linear-gradient(135deg,var(--wb-royal),var(--wb-accent-bright));
+  box-shadow:0 6px 16px rgba(37,99,235,.35);flex-shrink:0}
+.tp-bar{height:8px;border-radius:999px;background:var(--wb-sky-wash);overflow:hidden}
+.tp-bar>div{height:100%;border-radius:999px;
+  background:linear-gradient(90deg,var(--wb-royal),var(--wb-accent-bright));
+  transition:width .7s var(--ease-out)}
+.tp-settle{display:flex;align-items:center;gap:8px;background:var(--wb-accent-soft);
+  border:1px solid var(--wb-line);border-radius:var(--radius-ctl);padding:10px 14px}
+.tp-type-card{border:2px solid var(--wb-line);border-radius:var(--radius-card);padding:var(--sp-2);
+  text-align:left;width:100%;background:#fff;transition:all .2s var(--ease-out)}
+.tp-type-card[aria-pressed="true"]{border-color:var(--wb-royal);background:var(--wb-accent-soft);
+  box-shadow:0 0 0 3px rgba(37,99,235,.18)}
+#tpCreateModal>div,#tpKharchModal>div{background:rgba(255,255,255,.98)!important;
+  border:1px solid var(--wb-line);border-radius:28px;
+  backdrop-filter:blur(24px) saturate(170%);-webkit-backdrop-filter:blur(24px) saturate(170%)}
+
+/* --- Dark mode: white-blue ke baad bhi purana dark barkarar --- */
+html.dark body{color:#e2e8f0;background-color:#081226;
+  background-image:radial-gradient(at 0% 0%,rgba(29,78,216,.4) 0,transparent 50%),
+  radial-gradient(at 100% 0%,rgba(2,132,199,.32) 0,transparent 48%),
+  radial-gradient(at 85% 95%,rgba(14,116,233,.22) 0,transparent 50%)}
+html.dark .card-shadow{background:linear-gradient(160deg,rgba(15,35,75,.94),rgba(8,18,38,.9))!important;
+  border-color:rgba(59,100,180,.45)!important;box-shadow:0 10px 34px rgba(0,0,0,.45)}
+html.dark .glass-nav{background:rgba(8,18,38,.88);border-color:rgba(59,100,180,.4)!important}
+html.dark .text-indigo-600,html.dark .text-indigo-700,
+html.dark .text-violet-600,html.dark .text-violet-700{color:#93c5fd!important}
+html.dark .text-indigo-900,html.dark .text-indigo-800,
+html.dark .text-violet-900,html.dark .text-violet-800{color:#dbeafe!important}
+html.dark .bg-indigo-50,html.dark .bg-indigo-50\/70,html.dark .bg-violet-50{background-color:rgba(30,64,175,.4)!important}
+html.dark .tp-member-card{background:linear-gradient(160deg,#10244d,#0a1a3a);border-color:rgba(59,100,180,.45)}
+html.dark .tp-type-card{background:#10244d;border-color:rgba(59,100,180,.45);color:#e2e8f0}
+html.dark .tp-type-card[aria-pressed="true"]{background:rgba(37,99,235,.3);border-color:#60a5fa}
+html.dark .tp-settle{background:rgba(30,64,175,.35);border-color:rgba(59,100,180,.45)}
+html.dark #tpCreateModal>div,html.dark #tpKharchModal>div{background:rgba(8,18,38,.98)!important;
+  border-color:rgba(59,100,180,.5)}
+html.dark .mobile-nav-btn[aria-current="page"]{background:rgba(59,130,246,.25);color:#93c5fd}
+@media (prefers-reduced-motion:reduce){
+  .reveal{opacity:1;transform:none}
+  .tp-pop,.tp-rise,.btn-success,#toast:not(.hidden){animation:none!important}
+}

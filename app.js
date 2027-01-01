@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-01a'; /* cache-bust: index.html me app.js?v= isi se match kare (20270101a) */
+const APP_VERSION = '2027-01-01b'; /* cache-bust: index.html me app.js?v= isi se match kare (20270101b) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -155,7 +155,7 @@ const ACCOUNT_NAME_TO_ID = {
   'Personal Loan': 'personal_loan'
 };
 
-const VALID_TABS = ['overview', 'accounts', 'loans', 'parser', 'history', 'carloan', 'closed', 'paisediye'];
+const VALID_TABS = ['overview', 'accounts', 'loans', 'parser', 'history', 'carloan', 'closed', 'paisediye', 'trip'];
 const AXIS_SHARED_IDS = ['axis_flipkart', 'axis_neo', 'axis_amaze'];
 
 let state = {
@@ -2946,6 +2946,572 @@ function initPaiseDiye() {
   });
 }
 
+/* ============================================================
+   TRIP / PARTY HISAAB — v20270101b
+   Data SIRF phone-local hai (alag localStorage key), Google Sheet
+   sync / saveState isse kabhi overwrite nahi karta. Sheet me hisaab
+   daalne ke liye link + CSV download + copy export hai — koi jhootha
+   auto-sync daava nahi.
+   ============================================================ */
+const TP_STORAGE_KEY = 'mymoney_trip_party_v1';
+const TP_SHEET_URL = 'https://docs.google.com/spreadsheets/d/1HEQlJ4A-4qMJQfDkzVI3LmcRLseT7gDFNJccqWw7p2c/edit';
+let tpGroups = [];
+let tpOpenGroupId = null;
+let tpCreateType = 'trip';
+
+/* TP-MATH-START — pure hisaab, Node test isi block ko uthata hai.
+   Barabar hissa: total / members. Balance = kharch kiya − hissa.
+   Positive = wapas milega, negative = aur dena hai. Sab balance
+   ka jod hamesha zero. Settlement greedy: sabse zyada dene wala
+   sabse zyada lene wale ko deta hai, kam se kam transfers me. */
+function tpRound2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+function tpCompute(group) {
+  const members = (group && Array.isArray(group.members)) ? group.members : [];
+  const entries = (group && Array.isArray(group.entries)) ? group.entries : [];
+  const paid = {};
+  members.forEach(m => { paid[m.id] = 0; });
+  let total = 0;
+  entries.forEach(e => {
+    const amt = Math.max(0, Number(e.amount) || 0);
+    total += amt;
+    if (Object.prototype.hasOwnProperty.call(paid, e.payerId)) paid[e.payerId] += amt;
+  });
+  total = tpRound2(total);
+  const share = members.length ? tpRound2(total / members.length) : 0;
+  const rows = members.map(m => {
+    const p = tpRound2(paid[m.id] || 0);
+    return { id: m.id, name: m.name, paid: p, share, balance: tpRound2(p - share) };
+  });
+  /* Rounding ka bacha paisa pehle member par adjust — jod exact zero */
+  if (rows.length) {
+    const drift = tpRound2(rows.reduce((s, r) => s + r.balance, 0));
+    if (drift !== 0) rows[0].balance = tpRound2(rows[0].balance - drift);
+  }
+  const debtors = rows.filter(r => r.balance < -0.004)
+    .map(r => ({ id: r.id, name: r.name, left: tpRound2(-r.balance) }))
+    .sort((a, b) => b.left - a.left);
+  const creditors = rows.filter(r => r.balance > 0.004)
+    .map(r => ({ id: r.id, name: r.name, left: tpRound2(r.balance) }))
+    .sort((a, b) => b.left - a.left);
+  const settlements = [];
+  let di = 0, ci = 0;
+  while (di < debtors.length && ci < creditors.length) {
+    const amt = tpRound2(Math.min(debtors[di].left, creditors[ci].left));
+    if (amt > 0.004) settlements.push({
+      fromId: debtors[di].id, fromName: debtors[di].name,
+      toId: creditors[ci].id, toName: creditors[ci].name, amount: amt
+    });
+    debtors[di].left = tpRound2(debtors[di].left - amt);
+    creditors[ci].left = tpRound2(creditors[ci].left - amt);
+    if (debtors[di].left <= 0.004) di++;
+    if (creditors[ci].left <= 0.004) ci++;
+  }
+  return { total, share, rows, settlements };
+}
+/* TP-MATH-END */
+
+function tpLoad() {
+  try {
+    const raw = localStorage.getItem(TP_STORAGE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    tpGroups = Array.isArray(arr) ? arr.filter(g => g && g.id && Array.isArray(g.members)) : [];
+  } catch (e) { tpGroups = []; }
+}
+function tpSave() {
+  try { localStorage.setItem(TP_STORAGE_KEY, JSON.stringify(tpGroups)); }
+  catch (e) { showToast('Trip data save nahi hua — storage full ho sakta hai.'); }
+}
+function tpId() { return 'tp' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8); }
+function tpGroup() { return tpGroups.find(g => g.id === tpOpenGroupId) || null; }
+function tpTypeLabel(g) { return g.type === 'party' ? '🎉 Party' : '🧳 Trip'; }
+function tpInitial(name) { return escapeHtml(String(name || '?').trim().charAt(0).toUpperCase() || '?'); }
+function tpMoney(n) {
+  const v = tpRound2(n);
+  return Number.isInteger(v) ? formatINR(v) : formatINRDec(v);
+}
+
+function renderTripParty() {
+  const listWrap = document.getElementById('tpListWrap');
+  const detailWrap = document.getElementById('tpDetailWrap');
+  if (!listWrap || !detailWrap) return;
+  const open = tpGroup();
+  if (open) {
+    listWrap.classList.add('hidden');
+    detailWrap.classList.remove('hidden');
+    detailWrap.innerHTML = tpDetailHtml(open);
+  } else {
+    tpOpenGroupId = null;
+    detailWrap.classList.add('hidden');
+    detailWrap.innerHTML = '';
+    listWrap.classList.remove('hidden');
+    listWrap.innerHTML = tpListHtml();
+  }
+  window.lucide?.createIcons();
+  initRevealScan();
+}
+
+function tpListHtml() {
+  if (!tpGroups.length) {
+    return `<div class="bg-white rounded-3xl p-6 card-shadow text-center tp-rise">
+      <p class="text-4xl" aria-hidden="true">🧳🎉</p>
+      <h3 class="t-title text-slate-900 mt-2">Abhi koi Trip / Party nahi hai</h3>
+      <p class="t-body text-slate-500 mt-1">Upar <strong>Nayi Trip / Party</strong> dabao — naam aur members daalo, phir jo kharch kare wo entry add karte jao. Hissa aur kaun kisko kitna de, yahin saaf dikhega.</p>
+    </div>`;
+  }
+  const cards = tpGroups.map((g, i) => {
+    const c = tpCompute(g);
+    return `<button type="button" data-tp-open="${escapeHtml(g.id)}" class="tp-member-card w-full text-left tp-rise" style="animation-delay:${Math.min(i * 60, 300)}ms">
+      <div class="flex items-center gap-3">
+        <span class="tp-avatar" aria-hidden="true">${g.type === 'party' ? '🎉' : '🧳'}</span>
+        <span class="flex-1 min-w-0">
+          <span class="block font-extrabold text-slate-900 truncate">${escapeHtml(g.name)}</span>
+          <span class="block t-caption text-slate-500">${tpTypeLabel(g)} · ${g.members.length} members · ${g.entries.length} kharch entry</span>
+        </span>
+        <span class="text-right shrink-0">
+          <span class="block font-extrabold text-blue-700">${tpMoney(c.total)}</span>
+          <span class="block t-caption text-slate-500">hissa ${tpMoney(c.share)}/banda</span>
+        </span>
+      </div>
+    </button>`;
+  }).join('');
+  return `<div class="space-y-3">
+    <h3 class="text-xs font-bold uppercase tracking-wider text-slate-500">Meri Trips / Parties (${tpGroups.length})</h3>
+    ${cards}
+  </div>`;
+}
+
+function tpDetailHtml(g) {
+  const c = tpCompute(g);
+  const maxPaid = Math.max(1, ...c.rows.map(r => r.paid));
+  const memberCards = c.rows.map((r, i) => {
+    const status = r.balance > 0.004
+      ? `<span class="inline-block text-[11px] font-extrabold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2.5 py-1">Wapas milega ${tpMoney(r.balance)}</span>`
+      : r.balance < -0.004
+        ? `<span class="inline-block text-[11px] font-extrabold text-rose-700 bg-rose-50 border border-rose-200 rounded-full px-2.5 py-1">Aur dena hai ${tpMoney(-r.balance)}</span>`
+        : `<span class="inline-block text-[11px] font-extrabold text-blue-700 bg-blue-50 border border-blue-200 rounded-full px-2.5 py-1">Hisaab barabar ✓</span>`;
+    return `<div class="tp-member-card tp-rise" style="animation-delay:${Math.min(i * 60, 300)}ms">
+      <div class="flex items-center gap-3">
+        <span class="tp-avatar" aria-hidden="true">${tpInitial(r.name)}</span>
+        <div class="flex-1 min-w-0">
+          <p class="font-extrabold text-slate-900 truncate">${escapeHtml(r.name)}</p>
+          <p class="t-caption text-slate-500">Kharch kiya <strong class="text-slate-800">${tpMoney(r.paid)}</strong> · Hissa <strong class="text-slate-800">${tpMoney(r.share)}</strong></p>
+        </div>
+        ${status}
+      </div>
+      <div class="tp-bar mt-3" aria-hidden="true"><div style="width:${Math.round((r.paid / maxPaid) * 100)}%"></div></div>
+    </div>`;
+  }).join('');
+
+  const settleHtml = c.settlements.length
+    ? c.settlements.map(s => `<div class="tp-settle">
+        <span class="font-bold text-slate-800 truncate">${escapeHtml(s.fromName)}</span>
+        <i data-lucide="arrow-right" class="w-4 h-4 text-blue-600 shrink-0"></i>
+        <span class="font-bold text-slate-800 truncate">${escapeHtml(s.toName)}</span>
+        <span class="ml-auto font-extrabold text-blue-700 shrink-0">${tpMoney(s.amount)} de</span>
+      </div>`).join('')
+    : `<p class="t-body text-emerald-700 font-semibold">🎉 Sabka hisaab barabar hai — kisi ko kuch dena nahi.</p>`;
+
+  const entries = [...g.entries].sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.id).localeCompare(String(a.id)));
+  const entryRows = entries.length ? entries.map(e => {
+    const payer = g.members.find(m => m.id === e.payerId);
+    return `<div class="flex items-center gap-3 py-3">
+      <span class="tp-avatar" style="width:38px;height:38px;border-radius:13px;font-size:14px" aria-hidden="true">${tpInitial(payer ? payer.name : '?')}</span>
+      <div class="flex-1 min-w-0">
+        <p class="font-bold text-slate-900 truncate">${escapeHtml(e.what)}</p>
+        <p class="t-caption text-slate-500">${escapeHtml(payer ? payer.name : '—')} ne kharch kiya · ${escapeHtml(e.date || '')}</p>
+      </div>
+      <span class="font-extrabold text-slate-900 shrink-0">${tpMoney(e.amount)}</span>
+      <button type="button" data-tp-del-entry="${escapeHtml(e.id)}" aria-label="Ye kharch entry delete karo" class="shrink-0 w-9 h-9 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+    </div>`;
+  }).join('') : `<p class="t-body text-slate-500 py-2">Abhi koi kharch entry nahi hai. Pehla kharch add karo — hisaab khud ban jayega.</p>`;
+
+  return `
+  <button type="button" id="tpBackBtn" class="inline-flex items-center gap-1.5 text-sm font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-xl px-3 py-2"><i data-lucide="arrow-left" class="w-4 h-4"></i> Saari Trips / Parties</button>
+
+  <div class="hero-wrap tp-pop">
+    <div class="hero-content">
+      <span class="hero-chip">${tpTypeLabel(g)} · ${g.members.length} members</span>
+      <h3 class="text-white font-extrabold mt-2" style="font-size:24px;line-height:32px">${escapeHtml(g.name)}</h3>
+      <div class="grid grid-cols-3 gap-2 mt-4">
+        <div class="rounded-2xl bg-white/15 border border-white/25 px-3 py-2.5 backdrop-blur">
+          <p class="text-[11px] font-semibold text-blue-100">Kul Kharch</p>
+          <p class="text-lg font-extrabold text-white">${tpMoney(c.total)}</p>
+        </div>
+        <div class="rounded-2xl bg-white/15 border border-white/25 px-3 py-2.5 backdrop-blur">
+          <p class="text-[11px] font-semibold text-blue-100">Barabar Hissa</p>
+          <p class="text-lg font-extrabold text-white">${tpMoney(c.share)}</p>
+        </div>
+        <div class="rounded-2xl bg-white/15 border border-white/25 px-3 py-2.5 backdrop-blur">
+          <p class="text-[11px] font-semibold text-blue-100">Kharch Entry</p>
+          <p class="text-lg font-extrabold text-white">${g.entries.length}</p>
+        </div>
+      </div>
+      <button type="button" id="tpAddKharchBtn" class="hero-btn hero-btn-solid mt-4 w-full justify-center"><i data-lucide="plus" class="w-4 h-4"></i> Kharch Add Karo</button>
+    </div>
+  </div>
+
+  <div class="space-y-3">
+    <h4 class="text-xs font-bold uppercase tracking-wider text-slate-500">Har Member Ka Hisaab</h4>
+    ${memberCards}
+  </div>
+
+  <div class="bg-white rounded-3xl p-4 sm:p-5 card-shadow space-y-2.5">
+    <h4 class="t-body-lg font-extrabold text-slate-900">Kaun Kisko Kitna De</h4>
+    ${settleHtml}
+  </div>
+
+  <div class="bg-white rounded-3xl p-4 sm:p-5 card-shadow">
+    <h4 class="t-body-lg font-extrabold text-slate-900">Kharch Entries</h4>
+    <p class="t-caption text-slate-500">Galat entry ho to dustbin se delete kar do — hisaab turant dobara ban jayega.</p>
+    <div class="divide-y divide-slate-100 mt-1">${entryRows}</div>
+  </div>
+
+  <div class="bg-white rounded-3xl p-4 sm:p-5 card-shadow space-y-3">
+    <div>
+      <h4 class="t-body-lg font-extrabold text-slate-900">Google Sheet Me Hisaab Daalo</h4>
+      <p class="t-caption text-slate-500 mt-0.5">Sheet: <strong>TRIP / PARTY — Expense Dashboard</strong> (Groups / Members / Kharch Entries / Hisaab Summary). Ye auto-sync nahi hai — CSV download ya copy karke Sheet me paste karna hoga, taaki galti se kuch overwrite na ho.</p>
+    </div>
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+      <a href="${TP_SHEET_URL}" target="_blank" rel="noopener" class="inline-flex items-center justify-center gap-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-sm rounded-2xl px-3 py-3"><i data-lucide="table-2" class="w-4 h-4"></i> Sheet kholo</a>
+      <button type="button" id="tpCsvBtn" class="inline-flex items-center justify-center gap-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-sm rounded-2xl px-3 py-3"><i data-lucide="download" class="w-4 h-4"></i> CSV download</button>
+      <button type="button" id="tpCopyBtn" class="inline-flex items-center justify-center gap-1.5 bg-blue-50 hover:bg-blue-100 text-blue-800 font-bold text-sm rounded-2xl px-3 py-3"><i data-lucide="copy" class="w-4 h-4"></i> Hisaab copy karo</button>
+    </div>
+    <button type="button" id="tpDeleteGroupBtn" class="w-full text-sm font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-2xl px-3 py-3">Ye ${g.type === 'party' ? 'Party' : 'Trip'} delete karo</button>
+  </div>`;
+}
+
+function tpCsvCell(v) {
+  return `"${String(v ?? '').replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`;
+}
+function tpBuildCsv(g) {
+  const c = tpCompute(g);
+  const rows = [
+    ['TRIP / PARTY — Expense Dashboard export'],
+    ['Group', g.name], ['Type', g.type === 'party' ? 'Party' : 'Trip'],
+    ['Banaya gaya', g.createdAt || ''], ['Kul Kharch (₹)', c.total], ['Barabar Hissa (₹)', c.share], [],
+    ['Members / Hisaab Summary'],
+    ['Member', 'Kharch Kiya (₹)', 'Barabar Hissa (₹)', 'Wapas Milega (₹)', 'Aur Dena Hai (₹)'],
+    ...c.rows.map(r => [r.name, r.paid, r.share, r.balance > 0 ? r.balance : 0, r.balance < 0 ? -r.balance : 0]),
+    [],
+    ['Kaun Kisko Kitna De'],
+    ['Dene Wala', 'Lene Wala', 'Amount (₹)'],
+    ...c.settlements.map(s => [s.fromName, s.toName, s.amount]),
+    [],
+    ['Kharch Entries'],
+    ['Date', 'Kahan / Kis Par', 'Kisne Kharch Kiya', 'Amount (₹)'],
+    ...[...g.entries].sort((a, b) => String(a.date).localeCompare(String(b.date)))
+      .map(e => [e.date || '', e.what, (g.members.find(m => m.id === e.payerId) || {}).name || '', tpRound2(e.amount)])
+  ];
+  return rows.map(r => r.map(tpCsvCell).join(',')).join('\n');
+}
+function tpBuildCopyText(g) {
+  const c = tpCompute(g);
+  const lines = [
+    `${g.name} (${g.type === 'party' ? 'Party' : 'Trip'}) — Kul kharch ${tpMoney(c.total)}, barabar hissa ${tpMoney(c.share)}`,
+    '',
+    'Member\tKharch Kiya\tHissa\tWapas Milega\tAur Dena Hai',
+    ...c.rows.map(r => [r.name, r.paid, r.share, r.balance > 0 ? r.balance : 0, r.balance < 0 ? -r.balance : 0].join('\t')),
+    '',
+    'Kaun kisko kitna de:',
+    ...(c.settlements.length
+      ? c.settlements.map(s => `${s.fromName} → ${s.toName}: ${tpMoney(s.amount)}`)
+      : ['Sabka hisaab barabar ✓'])
+  ];
+  return lines.join('\n');
+}
+
+function tpOpenModal(id) {
+  const m = document.getElementById(id);
+  if (!m) return;
+  m.classList.remove('hidden'); m.classList.add('flex');
+  document.body.style.overflow = 'hidden';
+  window.lucide?.createIcons();
+}
+function tpCloseModal(id) {
+  const m = document.getElementById(id);
+  if (!m) return;
+  m.classList.add('hidden'); m.classList.remove('flex');
+  document.body.style.overflow = '';
+}
+function tpSuccess(btn) {
+  if (!btn) return;
+  btn.classList.add('btn-success');
+  setTimeout(() => btn.classList.remove('btn-success'), 600);
+}
+
+function tpRenderMemberNameInputs() {
+  const countEl = document.getElementById('tpMemberCount');
+  const wrap = document.getElementById('tpMemberNames');
+  if (!countEl || !wrap) return;
+  let n = parseInt(countEl.value, 10);
+  if (!Number.isFinite(n)) n = 2;
+  n = Math.min(30, Math.max(2, n));
+  const old = [...wrap.querySelectorAll('input')].map(i => i.value);
+  wrap.innerHTML = Array.from({ length: n }, (_, i) => `
+    <div class="flex items-center gap-2 tp-rise" style="animation-delay:${i * 40}ms">
+      <span class="tp-avatar" style="width:36px;height:36px;border-radius:12px;font-size:13px" aria-hidden="true">${i + 1}</span>
+      <input type="text" required maxlength="40" data-tp-member-name placeholder="${i === 0 ? 'Tumhara naam' : 'Member ' + (i + 1) + ' ka naam'}"
+        value="${escapeHtml(old[i] || '')}" aria-label="Member ${i + 1} ka naam"
+        class="flex-1 min-w-0 px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+    </div>`).join('');
+}
+function tpSetCreateType(type) {
+  tpCreateType = type === 'party' ? 'party' : 'trip';
+  document.getElementById('tpTypeTrip')?.setAttribute('aria-pressed', String(tpCreateType === 'trip'));
+  document.getElementById('tpTypeParty')?.setAttribute('aria-pressed', String(tpCreateType === 'party'));
+}
+
+function initTripParty() {
+  tpLoad();
+  const newBtn = document.getElementById('tpNewBtn');
+  if (newBtn) newBtn.addEventListener('click', () => {
+    tpSetCreateType('trip');
+    document.getElementById('tpGroupName').value = '';
+    document.getElementById('tpMemberCount').value = '3';
+    tpRenderMemberNameInputs();
+    tpOpenModal('tpCreateModal');
+    setTimeout(() => document.getElementById('tpGroupName')?.focus(), 60);
+  });
+  document.getElementById('tpCreateCloseBtn')?.addEventListener('click', () => tpCloseModal('tpCreateModal'));
+  document.getElementById('tpKharchCloseBtn')?.addEventListener('click', () => tpCloseModal('tpKharchModal'));
+  document.getElementById('tpTypeTrip')?.addEventListener('click', () => tpSetCreateType('trip'));
+  document.getElementById('tpTypeParty')?.addEventListener('click', () => tpSetCreateType('party'));
+  const countEl = document.getElementById('tpMemberCount');
+  countEl?.addEventListener('input', tpRenderMemberNameInputs);
+  countEl?.addEventListener('change', () => {
+    countEl.value = String(Math.min(30, Math.max(2, parseInt(countEl.value, 10) || 2)));
+    tpRenderMemberNameInputs();
+  });
+  document.getElementById('tpCountMinus')?.addEventListener('click', () => {
+    countEl.value = String(Math.max(2, (parseInt(countEl.value, 10) || 2) - 1));
+    tpRenderMemberNameInputs();
+  });
+  document.getElementById('tpCountPlus')?.addEventListener('click', () => {
+    countEl.value = String(Math.min(30, (parseInt(countEl.value, 10) || 2) + 1));
+    tpRenderMemberNameInputs();
+  });
+
+  document.getElementById('tpCreateForm')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const name = document.getElementById('tpGroupName').value.trim();
+    const names = [...document.querySelectorAll('[data-tp-member-name]')].map(i => i.value.trim()).filter(Boolean);
+    if (!name) { showToast('Pehle Trip / Party ka naam likho.'); return; }
+    if (names.length < 2) { showToast('Kam se kam 2 members ke naam likho.'); return; }
+    const group = {
+      id: tpId(), type: tpCreateType, name,
+      createdAt: localDateStr(),
+      members: names.map(n => ({ id: tpId(), name: n })),
+      entries: []
+    };
+    tpGroups.unshift(group);
+    tpOpenGroupId = group.id;
+    tpSave();
+    tpCloseModal('tpCreateModal');
+    renderTripParty();
+    showToast(`${group.type === 'party' ? '🎉 Party' : '🧳 Trip'} ban gayi — ab kharch add karo!`);
+  });
+
+  document.getElementById('tab-trip')?.addEventListener('click', e => {
+    const openBtn = e.target.closest('[data-tp-open]');
+    if (openBtn) { tpOpenGroupId = openBtn.dataset.tpOpen; renderTripParty(); window.scrollTo({ top: 0 }); return; }
+    if (e.target.closest('#tpBackBtn')) { tpOpenGroupId = null; renderTripParty(); return; }
+    const g = tpGroup();
+    if (!g) return;
+    if (e.target.closest('#tpAddKharchBtn')) {
+      document.getElementById('tpKharchSub').textContent = `${g.name} — kisne, kahan, kitna kharch kiya`;
+      document.getElementById('tpKharchPayer').innerHTML =
+        g.members.map(m => `<option value="${escapeHtml(m.id)}">${escapeHtml(m.name)}</option>`).join('');
+      document.getElementById('tpKharchAmount').value = '';
+      document.getElementById('tpKharchWhat').value = '';
+      document.getElementById('tpKharchDate').value = localDateStr();
+      tpOpenModal('tpKharchModal');
+      setTimeout(() => document.getElementById('tpKharchAmount')?.focus(), 60);
+      return;
+    }
+    const delBtn = e.target.closest('[data-tp-del-entry]');
+    if (delBtn) {
+      const entry = g.entries.find(x => x.id === delBtn.dataset.tpDelEntry);
+      if (entry && window.confirm(`"${entry.what}" ${tpMoney(entry.amount)} wali entry delete karu? Hisaab dobara ban jayega.`)) {
+        g.entries = g.entries.filter(x => x.id !== entry.id);
+        tpSave(); renderTripParty();
+        showToast('Kharch entry delete ho gayi — hisaab update.');
+      }
+      return;
+    }
+    if (e.target.closest('#tpCsvBtn')) {
+      const safe = g.name.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '_') || 'trip_party';
+      downloadFile(tpBuildCsv(g), `trip_party_${safe}.csv`, 'text/csv');
+      tpSuccess(e.target.closest('#tpCsvBtn'));
+      showToast('CSV download ho gaya — Sheet me import/paste kar sakte ho.');
+      return;
+    }
+    const copyBtn = e.target.closest('#tpCopyBtn');
+    if (copyBtn) {
+      const text = tpBuildCopyText(g);
+      const done = () => { tpSuccess(copyBtn); showToast('Hisaab copy ho gaya — Sheet me paste kar do.'); };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(text).then(done).catch(() => showToast('Copy nahi hua — CSV download use karo.'));
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text; document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); done(); } catch (err) { showToast('Copy nahi hua — CSV download use karo.'); }
+        ta.remove();
+      }
+      return;
+    }
+    if (e.target.closest('#tpDeleteGroupBtn')) {
+      if (window.confirm(`"${g.name}" poori ${g.type === 'party' ? 'Party' : 'Trip'} aur uska hisaab delete karu? Ye wapas nahi aayega.`)) {
+        tpGroups = tpGroups.filter(x => x.id !== g.id);
+        tpOpenGroupId = null;
+        tpSave(); renderTripParty();
+        showToast('Delete ho gaya.');
+      }
+    }
+  });
+
+  document.getElementById('tpKharchForm')?.addEventListener('submit', e => {
+    e.preventDefault();
+    const g = tpGroup();
+    if (!g) return;
+    const amount = tpRound2(parseFloat(document.getElementById('tpKharchAmount').value));
+    const what = document.getElementById('tpKharchWhat').value.trim();
+    const payerId = document.getElementById('tpKharchPayer').value;
+    const date = document.getElementById('tpKharchDate').value || localDateStr();
+    if (!(amount > 0)) { showToast('Kharch amount sahi likho (₹0 se zyada).'); return; }
+    if (!what) { showToast('Kahan / kis par kharch hua, wo likho.'); return; }
+    if (!g.members.some(m => m.id === payerId)) { showToast('Kisne kharch kiya, member choose karo.'); return; }
+    g.entries.push({ id: tpId(), amount, what, payerId, date });
+    tpSave();
+    tpCloseModal('tpKharchModal');
+    renderTripParty();
+    const payer = g.members.find(m => m.id === payerId);
+    showToast(`✓ ${payer ? payer.name : ''} ka ${tpMoney(amount)} kharch jud gaya — hisaab update!`);
+  });
+}
+
+/* ============================================================
+   DESIGN: scroll fade-in + Three.js hero (fallback canvas)
+   ============================================================ */
+let revealObserver = null;
+function initRevealScan() {
+  if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  if (!('IntersectionObserver' in window)) return;
+  if (!revealObserver) {
+    revealObserver = new IntersectionObserver(entries => {
+      entries.forEach(en => {
+        if (en.isIntersecting) {
+          en.target.classList.add('reveal-in');
+          revealObserver.unobserve(en.target);
+        }
+      });
+    }, { threshold: 0.08, rootMargin: '0px 0px -4% 0px' });
+  }
+  document.querySelectorAll('.tab-panel:not(.hidden) .card-shadow, .tab-panel:not(.hidden) .tp-member-card')
+    .forEach(el => {
+      if (el.classList.contains('reveal') || el.classList.contains('reveal-in')) return;
+      el.classList.add('reveal');
+      revealObserver.observe(el);
+    });
+}
+
+function initHero() {
+  document.querySelectorAll('[data-hero-tab]').forEach(btn =>
+    btn.addEventListener('click', () => switchTab(btn.dataset.heroTab)));
+  const canvas = document.getElementById('heroCanvas');
+  if (!canvas) return;
+  if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const wrap = canvas.parentElement;
+  let running = true, raf = 0;
+  const visible = () => running && !document.hidden &&
+    !document.getElementById('tab-overview').classList.contains('hidden');
+  document.addEventListener('visibilitychange', () => { if (visible() && !raf) loop(); });
+
+  /* --- Three.js: halke tairte coins + glass cards --- */
+  function threeScene() {
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 100);
+    camera.position.z = 14;
+    scene.add(new THREE.AmbientLight(0xffffff, 0.85));
+    const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+    sun.position.set(5, 8, 6); scene.add(sun);
+    const items = [];
+    const coinGeo = new THREE.CylinderGeometry(0.55, 0.55, 0.12, 32);
+    const coinMat = new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.75, roughness: 0.3 });
+    const coinMat2 = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, metalness: 0.6, roughness: 0.35 });
+    const cardGeo = new THREE.BoxGeometry(1.9, 1.2, 0.06);
+    const cardMat = new THREE.MeshPhysicalMaterial({
+      color: 0xffffff, transparent: true, opacity: 0.32, roughness: 0.15, metalness: 0.1
+    });
+    for (let i = 0; i < 14; i++) {
+      const isCard = i % 4 === 0;
+      const mesh = new THREE.Mesh(isCard ? cardGeo : coinGeo,
+        isCard ? cardMat : (i % 3 === 0 ? coinMat2 : coinMat));
+      mesh.position.set((Math.random() - 0.5) * 17, (Math.random() - 0.5) * 6.5, (Math.random() - 0.5) * 4 - 1);
+      mesh.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
+      mesh.userData = { baseY: mesh.position.y, speed: 0.4 + Math.random() * 0.7, phase: Math.random() * 6.28, spin: (Math.random() - 0.5) * 0.012 };
+      scene.add(mesh); items.push(mesh);
+    }
+    function resize() {
+      const w = wrap.clientWidth || 320, h = wrap.clientHeight || 200;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h; camera.updateProjectionMatrix();
+    }
+    resize(); window.addEventListener('resize', resize);
+    return function frame(t) {
+      items.forEach(m => {
+        m.position.y = m.userData.baseY + Math.sin(t * 0.001 * m.userData.speed + m.userData.phase) * 0.45;
+        m.rotation.y += m.userData.spin + 0.004;
+        m.rotation.x += m.userData.spin * 0.6;
+      });
+      renderer.render(scene, camera);
+    };
+  }
+
+  /* --- Fallback: 2D canvas coins (Three.js/WebGL na mile to) --- */
+  function canvasScene() {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    const coins = Array.from({ length: 16 }, () => ({
+      x: Math.random(), y: Math.random(), r: 8 + Math.random() * 18,
+      s: 0.3 + Math.random() * 0.7, p: Math.random() * 6.28, blue: Math.random() < 0.35
+    }));
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = (wrap.clientWidth || 320) * dpr;
+      canvas.height = (wrap.clientHeight || 200) * dpr;
+    }
+    resize(); window.addEventListener('resize', resize);
+    return function frame(t) {
+      const w = canvas.width, h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      coins.forEach(c => {
+        const y = c.y * h + Math.sin(t * 0.001 * c.s + c.p) * 14;
+        ctx.beginPath();
+        ctx.ellipse(c.x * w, y, c.r, c.r * (0.55 + 0.45 * Math.abs(Math.sin(t * 0.0012 * c.s + c.p))), 0, 0, 6.29);
+        ctx.fillStyle = c.blue ? 'rgba(125,211,252,.55)' : 'rgba(251,191,36,.6)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.stroke();
+      });
+    };
+  }
+
+  let frame = null;
+  try { frame = (typeof THREE !== 'undefined') ? threeScene() : canvasScene(); }
+  catch (e) { try { frame = canvasScene(); } catch (e2) { frame = null; } }
+  if (!frame) return;
+  function loop(t) {
+    raf = 0;
+    if (!visible()) return;
+    frame(t || performance.now());
+    raf = requestAnimationFrame(loop);
+  }
+  loop();
+  /* Tab badle to animation ruk jaye, wapas aaye to chale (battery) */
+  setInterval(() => { if (visible() && !raf) loop(); }, 1200);
+}
+
 /* ---------------- Tab Persistence & Modals ---------------- */
 
 function switchTab(tabId) {
@@ -2960,11 +3526,11 @@ function switchTab(tabId) {
   document.getElementById(`tab-${safeTab}`).classList.remove('hidden');
   document.querySelectorAll('.nav-btn').forEach(btn => {
     const a = btn.dataset.tab === safeTab;
-    btn.className = `nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5 ${a ? 'bg-white text-indigo-600 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`;
+    btn.className = `nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5 ${a ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`;
   });
   document.querySelectorAll('.mobile-nav-btn').forEach(btn => {
     const a = btn.dataset.tab === safeTab;
-    btn.className = `mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5 ${a ? 'text-indigo-600' : 'text-slate-600'}`;
+    btn.className = `mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5 ${a ? 'text-blue-700' : 'text-slate-600'}`;
     btn.setAttribute('aria-current', a ? 'page' : 'false');
   });
   window.scrollTo({ top: 0, behavior: 'auto' });
@@ -2975,6 +3541,8 @@ function switchTab(tabId) {
   if (safeTab === 'carloan') renderCarLoan();
   if (safeTab === 'closed') renderClosedLoans();
   if (safeTab === 'paisediye') { resetPaiseDiyeForm(); renderPaiseDiye(); }
+  if (safeTab === 'trip') renderTripParty();
+  initRevealScan();
   window.lucide?.createIcons();
 }
 
@@ -3063,6 +3631,8 @@ function downloadFile(content, filename, mime) {
 document.addEventListener('DOMContentLoaded', () => {
   loadState();
   initPaiseDiye();
+  initTripParty();
+  initHero();
   populateDropdowns();
   const today = localDateStr();
   document.getElementById('pDate').value = today;

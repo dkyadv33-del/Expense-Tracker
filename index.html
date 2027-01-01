@@ -2,7 +2,7 @@
 <html lang="en-IN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="theme-color" content="#4f46e5" />
+  <meta name="theme-color" content="#1d4ed8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>MyMoney • Live Expense, Cards & Slice Tracker</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -19,8 +19,8 @@
       }
     };
   </script>
-  <script>try{var t=localStorage.getItem('mymoney_theme_v1');if(t==='dark'||(!t&&window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches))document.documentElement.classList.add('dark');}catch(e){}</script>
-  <link rel="stylesheet" href="styles.css?v=20261227f" />
+  <script>try{var t=localStorage.getItem('mymoney_theme_v1');if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}</script>
+  <link rel="stylesheet" href="styles.css?v=20270101b" />
 </head>
 <body class="text-slate-900 min-h-screen pb-24 xl:pb-10">
 
@@ -33,7 +33,7 @@
         </div>
         <div class="min-w-0">
           <h1 class="text-base font-bold tracking-tight text-slate-900 truncate">MyMoney Tracker</h1>
-          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · v2026-12-27c</p>
+          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · v2027-01-01b · White-Blue</p>
         </div>
       </div>
 
@@ -53,6 +53,9 @@
         </button>
         <button data-tab="paisediye" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
           <i data-lucide="hand-coins" class="w-4 h-4"></i> Paise Diye
+        </button>
+        <button data-tab="trip" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
+          <i data-lucide="users" class="w-4 h-4"></i> Trip / Party
         </button>
         <button data-tab="carloan" class="nav-btn px-3.5 py-1.5 rounded-lg text-sm font-medium transition-all flex items-center gap-1.5">
           <i data-lucide="car" class="w-4 h-4"></i> Car Loan
@@ -87,6 +90,20 @@
 
     <!-- ==================== TAB 1: OVERVIEW ==================== -->
     <section id="tab-overview" class="tab-panel space-y-5">
+
+      <!-- Premium hero: Three.js halke coins/glass cards peeche, text saaf upar -->
+      <div class="hero-wrap">
+        <canvas id="heroCanvas" aria-hidden="true"></canvas>
+        <div class="hero-content">
+          <span class="hero-chip"><i data-lucide="sparkles" class="w-3.5 h-3.5"></i> MyMoney Premium</span>
+          <h2 class="t-display text-white mt-3">Paisa saaf,<br />hisaab clear.</h2>
+          <p class="t-body text-blue-100 mt-2 max-w-md">Bank, cards, EMI aur doston ke saath Trip / Party ka hisaab — sab ek jagah, bina jhanjhat.</p>
+          <div class="flex flex-wrap gap-2 mt-4">
+            <button type="button" class="hero-btn hero-btn-solid" data-hero-tab="trip"><i data-lucide="users" class="w-4 h-4"></i> Nayi Trip / Party</button>
+            <button type="button" class="hero-btn hero-btn-ghost" data-hero-tab="paisediye"><i data-lucide="hand-coins" class="w-4 h-4"></i> Paise Diye</button>
+          </div>
+        </div>
+      </div>
 
       <!-- Top Filter Bar -->
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -421,6 +438,24 @@
       </div>
     </section>
 
+
+    <!-- ==================== TRIP / PARTY ==================== -->
+    <section id="tab-trip" class="tab-panel hidden space-y-4">
+      <div class="hero-wrap">
+        <div class="hero-content">
+          <span class="hero-chip"><i data-lucide="users" class="w-3.5 h-3.5"></i> Trip / Party Hisaab</span>
+          <h2 class="t-title text-white mt-2" style="font-size:24px;line-height:32px">Doston ke saath kharch, barabar hisaab</h2>
+          <p class="t-body text-blue-100 mt-1">Kaun kitna kharch kare, hissa barabar — kaun kisko kitna de, app khud bata dega. Data sirf isi phone me rehta hai, Sheet sync se overwrite nahi hota.</p>
+          <div class="flex flex-wrap gap-2 mt-4">
+            <button type="button" id="tpNewBtn" class="hero-btn hero-btn-solid"><i data-lucide="plus" class="w-4 h-4"></i> Nayi Trip / Party</button>
+            <a href="https://docs.google.com/spreadsheets/d/1HEQlJ4A-4qMJQfDkzVI3LmcRLseT7gDFNJccqWw7p2c/edit" target="_blank" rel="noopener" class="hero-btn hero-btn-ghost"><i data-lucide="table-2" class="w-4 h-4"></i> Google Sheet kholo</a>
+          </div>
+        </div>
+      </div>
+      <div id="tpListWrap"></div>
+      <div id="tpDetailWrap" class="hidden space-y-4"></div>
+    </section>
+
     <!-- ==================== CAR LOAN ==================== -->
     <section id="tab-carloan" class="tab-panel hidden space-y-4">
       <div id="carLoanWrap" class="space-y-4"></div>
@@ -549,7 +584,7 @@
 
   <!-- Mobile Bottom Nav -->
   <nav class="xl:hidden fixed bottom-0 inset-x-0 z-30 glass-nav border-t border-slate-200 px-1 pb-safe" aria-label="Main">
-    <div class="grid grid-cols-8 h-16">
+    <div class="grid grid-cols-9 h-16">
       <button data-tab="overview" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
         <i data-lucide="layout-dashboard" class="w-5 h-5"></i><span class="truncate w-full text-center">Home</span>
       </button>
@@ -564,6 +599,9 @@
       </button>
       <button data-tab="paisediye" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
         <i data-lucide="hand-coins" class="w-5 h-5"></i><span class="truncate w-full text-center">Diye</span>
+      </button>
+      <button data-tab="trip" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
+        <i data-lucide="users" class="w-5 h-5"></i><span class="truncate w-full text-center">Trip</span>
       </button>
       <button data-tab="carloan" class="mobile-nav-btn flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold min-w-0 px-0.5">
         <i data-lucide="car" class="w-5 h-5"></i><span class="truncate w-full text-center">Car</span>
@@ -930,12 +968,89 @@
     </div>
   </div>
 
+
+  <!-- Trip / Party: nayi group popup -->
+  <div id="tpCreateModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-3xl max-w-md w-full p-5 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto tp-pop">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="t-title text-slate-900">Nayi Trip / Party</h3>
+          <p class="t-caption text-slate-500 mt-0.5">Pehle choose karo, phir naam aur members.</p>
+        </div>
+        <button id="tpCreateCloseBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <div class="grid grid-cols-2 gap-3" role="group" aria-label="Trip ya Party choose karo">
+        <button type="button" id="tpTypeTrip" class="tp-type-card" aria-pressed="true">
+          <span class="text-2xl" aria-hidden="true">🧳</span>
+          <span class="block font-extrabold text-slate-900 mt-1">Trip</span>
+          <span class="block t-caption text-slate-500">Ghoomna, hotel, khana-peena</span>
+        </button>
+        <button type="button" id="tpTypeParty" class="tp-type-card" aria-pressed="false">
+          <span class="text-2xl" aria-hidden="true">🎉</span>
+          <span class="block font-extrabold text-slate-900 mt-1">Party</span>
+          <span class="block t-caption text-slate-500">Dawat, birthday, get-together</span>
+        </button>
+      </div>
+      <form id="tpCreateForm" class="space-y-3">
+        <div>
+          <label for="tpGroupName" class="block text-xs font-semibold text-slate-600 mb-1">Naam (jaise: Manali Trip / Ravi ki Party)</label>
+          <input id="tpGroupName" type="text" required maxlength="60" placeholder="Naam likho" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+        </div>
+        <div>
+          <label for="tpMemberCount" class="block text-xs font-semibold text-slate-600 mb-1">Members kitne hain? (tum samet)</label>
+          <div class="flex items-center gap-2">
+            <button type="button" id="tpCountMinus" aria-label="Ek member kam" class="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-lg font-extrabold text-slate-700 shrink-0">−</button>
+            <input id="tpMemberCount" type="number" inputmode="numeric" min="2" max="30" value="3" required class="flex-1 min-w-0 px-3 py-2.5 text-center text-base font-extrabold bg-slate-50 border border-slate-200 rounded-xl" />
+            <button type="button" id="tpCountPlus" aria-label="Ek member zyada" class="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 text-lg font-extrabold text-slate-700 shrink-0">+</button>
+          </div>
+        </div>
+        <div id="tpMemberNames" class="space-y-2"></div>
+        <button type="submit" class="btn-primary w-full font-bold py-3 rounded-2xl text-sm">Group Banao — Hisaab Shuru</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Trip / Party: kharch entry popup -->
+  <div id="tpKharchModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4">
+    <div class="bg-white rounded-3xl max-w-md w-full p-5 shadow-xl space-y-4 max-h-[92vh] overflow-y-auto tp-pop">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="t-title text-slate-900">Kharch Add Karo</h3>
+          <p id="tpKharchSub" class="t-caption text-slate-500 mt-0.5"></p>
+        </div>
+        <button id="tpKharchCloseBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="tpKharchForm" class="space-y-3">
+        <div>
+          <label for="tpKharchAmount" class="block text-xs font-semibold text-slate-600 mb-1">Kitna kharch hua (₹)</label>
+          <input id="tpKharchAmount" type="number" inputmode="decimal" step="0.01" min="0" required placeholder="0" class="w-full px-3 py-2.5 text-base font-bold bg-slate-50 border border-slate-200 rounded-xl" />
+        </div>
+        <div>
+          <label for="tpKharchWhat" class="block text-xs font-semibold text-slate-600 mb-1">Kahan / kis par kharch hua</label>
+          <input id="tpKharchWhat" type="text" required maxlength="80" placeholder="Jaise: Hotel, Petrol, Khana, Cake" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label for="tpKharchPayer" class="block text-xs font-semibold text-slate-600 mb-1">Kisne kharch kiya</label>
+            <select id="tpKharchPayer" class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl"></select>
+          </div>
+          <div>
+            <label for="tpKharchDate" class="block text-xs font-semibold text-slate-600 mb-1">Date</label>
+            <input id="tpKharchDate" type="date" required class="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+          </div>
+        </div>
+        <button type="submit" class="btn-primary w-full font-bold py-3 rounded-2xl text-sm">Kharch Add Karo</button>
+      </form>
+    </div>
+  </div>
+
   <!-- Toast -->
   <div id="toast" role="status" aria-live="polite" class="fixed top-20 left-1/2 -translate-x-1/2 z-[60] hidden bg-slate-900 text-white text-xs font-semibold px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-2 w-max max-w-[calc(100vw-2rem)] text-center">
     <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-400"></i>
     <span id="toastMsg">Saved!</span>
   </div>
 
-  <script src="app.js?v=20270101a"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="app.js?v=20270101b"></script>
 </body>
 </html>
