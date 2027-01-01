@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2026-12-27c'; /* cache-bust: index.html me app.js?v= isi se match kare */
+const APP_VERSION = '2027-01-01a'; /* cache-bust: index.html me app.js?v= isi se match kare (20270101a) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -45,10 +45,26 @@ function isAutoLinkedCredit(t) {
    isliye monthly/today expense debit me dobara nahi ginte (Bill+EMI Paid card me alag dikhta hai). */
 function isFutureTx(t){const k=txDateKey(t&&t.date);return !!k&&k>localDateStr();}
 function isAdjustmentTx(t){return /manual adjustment|balance update/i.test(String((t&&t.category)||'')+' '+String((t&&t.merchant)||''));}
+/* Due-reminder / statement alert transaction NAHI hai — sirf info hai ki bill bharna hai.
+   Aisi wording baar-baar aati hai; entry ban gayi to har baar outstanding badh jata tha.
+   Asli spend/payment wording pehle jeet ti hai, taaki asli transaction block na ho. */
+function isDueReminderText(s){
+  const low=String(s||'').toLowerCase();
+  if(!low) return false;
+  /* Statement me "last payment received" likha hota hai — wo statement hi hai, payment nahi */
+  if(/(statement|total amount due|minimum amount due)/.test(low)&&!/(spent on|charged to|debited|payment successful|payment made)/.test(low)) return true;
+  if(/(spent on|charged to|debited|withdrawn|purchase of|payment\s+(?:of\s+)?(?:rs\.?|inr|₹)?\s*[0-9,]*\s*(?:has\s+been\s+)?received|received\s+(?:rs\.?|inr|₹)?\s*[0-9,]+\s*(?:towards|against|for)|payment credited|payment successful|payment made|bill paid|emi paid|refund|cashback|credited)/.test(low)) return false;
+  /* Asli late-fee/interest charge entry hai; lekin "pay by ... to avoid late fee" reminder hai */
+  if(/(late fee|overdue charge|overdue fee|interest charge|finance charge)/.test(low)&&!/(due|pay by|please pay|kindly pay|reminder|overdue)/.test(low.replace(/overdue (charge|fee)/g,''))) return false;
+  return /(statement.*(generated|ready|available)|e-statement|statement balance|\bstatement\b|total amount due|minimum amount due|minimum due|amount due|total due|bill.*generated|bill is ready|bill due|payment due|due date|due on|due by|pay by|please pay|kindly pay|payment reminder|bill reminder|due reminder|reminder[^.]{0,60}(pay|due|bill|emi)|emi due|upcoming emi|emi reminder|loan due|overdue)/.test(low);
+}
+function isDueReminderTx(t){
+  return !!t&&normTxType(t.type)==='debit'&&isDueReminderText(String(t.merchant||'')+' '+String(t.category||''));
+}
 /* EMI paid amount is month, ID se match (naam ke pehle shabd se nahi), future payment nahi */
 function emiPaidThisMonth(targets){
   const mk=getCurrentMonthKey();
-  return state.transactions.filter(t=>normTxType(t.type)==='debit'&&normalizeMonthKey(t.date)===mk&&!isFutureTx(t)&&targets.includes(String(t.payTarget||'')))
+  return state.transactions.filter(t=>normTxType(t.type)==='debit'&&!isDueReminderTx(t)&&normalizeMonthKey(t.date)===mk&&!isFutureTx(t)&&targets.includes(String(t.payTarget||'')))
     .reduce((sum,t)=>sum+parseAmount(t.amount),0);
 }
 function isInternalPayDebit(t) {
@@ -288,14 +304,14 @@ function getBillingCycle(card, now=new Date()){
   /* DMY (22-12-2026) dates bhi chalein — txDateKey dono format samajhta hai */
   const txDate=t=>{const k=txDateKey(t.date);if(!k)return null;const d=new Date(k+'T00:00:00');return isNaN(d)?null:d;};
   const inRange=(t,a,b)=>{const d=txDate(t);return d&&d>a&&d<=b;};
-  const spends=state.transactions.filter(t=>t.accountId===card.id&&normTxType(t.type)==='debit'&&!t.payTarget);
+  const spends=state.transactions.filter(t=>t.accountId===card.id&&normTxType(t.type)==='debit'&&!t.payTarget&&!isDueReminderTx(t));
   const billedSpend=spends.filter(t=>inRange(t,prevStmt,lastStmt)).reduce((x,t)=>x+parseAmount(t.amount),0);
   const currentSpend=spends.filter(t=>{const d=txDate(t);return d&&d>lastStmt&&d<=nextStmt&&d<=today;}).reduce((x,t)=>x+parseAmount(t.amount),0);
   /* Payment window: (lastStmt, due] — future-dated payment nahi ginta.
      Due nikal gaya ho to late payment next statement tak is bill me ginta hai. */
   const payUpper=due<today?(today<nextStmt?today:nextStmt):due;
   const inPayWindow=t=>{const d=txDate(t);return d&&d>lastStmt&&d<=payUpper&&d<=today;};
-  const payDebits=state.transactions.filter(t=>inPayWindow(t)&&normTxType(t.type)==='debit'&&t.payTarget==='card_bill:'+card.id);
+  const payDebits=state.transactions.filter(t=>inPayWindow(t)&&normTxType(t.type)==='debit'&&!isDueReminderTx(t)&&t.payTarget==='card_bill:'+card.id);
   const cardCredits=state.transactions.filter(t=>inPayWindow(t)&&t.accountId===card.id&&normTxType(t.type)==='credit');
   /* Double-count fix: ek hi payment ke dono side (bank debit payTarget + auto credit)
      sirf EK baar gino. Amount+date match wala credit duplicate hai; alag credit
@@ -348,7 +364,7 @@ function getOverdueInfo(dueDateStr, matchNames, targets, dueAmount) {
     if (dueAmount > 0 && paid >= dueAmount - 0.5) return null;
     if (paid > 0 && !(dueAmount > 0)) return null;
   } else {
-    const paidThisMonth = state.transactions.some(t => normTxType(t.type) === 'debit' && normalizeMonthKey(t.date) === mk && !isFutureTx(t) &&
+    const paidThisMonth = state.transactions.some(t => normTxType(t.type) === 'debit' && !isDueReminderTx(t) && normalizeMonthKey(t.date) === mk && !isFutureTx(t) &&
       (/emi|loan/i.test(`${t.merchant} ${t.category}`) || String(t.payTarget || '').startsWith('loan:') || String(t.payTarget || '').startsWith('card_emi:')) &&
       (!matchNames || matchNames.some(n => `${t.merchant}`.toLowerCase().includes(String(n).toLowerCase()))));
     if (paidThisMonth) return null;
@@ -685,6 +701,8 @@ function populatePayTargetDropdown() {
 // direction = 1 (apply transaction), direction = -1 (reverse on delete)
 function applyTxToBalances(tx, direction = 1) {
   if (!tx) return false;
+  /* Due-reminder entry balance/outstanding kabhi nahi chhedegi — edit/delete par bhi nahi */
+  if (isDueReminderTx(tx)) return false;
   const amt = Number(tx.amount) || 0;
   if (amt <= 0) return false;
   const isCredit = tx.type === 'credit';
@@ -822,7 +840,7 @@ function normalizeMonthKey(dateStr) {
   return k ? k.slice(0, 7) : '';
 }
 
-function isEmiPaidTx(t){return normTxType(t.type)==='debit'&&!isFutureTx(t)&&(isInternalPayDebit(t)||/emi\s*(paid|payment)|loan.*(paid|payment)|bill\s*(paid|payment)|ecs|nach/i.test(t.merchant||''));}
+function isEmiPaidTx(t){return normTxType(t.type)==='debit'&&!isDueReminderTx(t)&&!isFutureTx(t)&&(isInternalPayDebit(t)||/emi\s*(paid|payment)|loan.*(paid|payment)|bill\s*(paid|payment)|ecs|nach/i.test(t.merchant||''));}
 function getEmiLeftThisMonth(){
   const now=new Date();
   const left=getUpcomingEmis().filter(e=>{
@@ -1200,7 +1218,7 @@ function renderMonthlyChart() {
   if (!box) return;
   /* Top spending: is mahine account + category (bill/EMI transfer excluded) */
   const curMk = getCurrentMonthKey();
-  const spend = state.transactions.filter(t => normalizeMonthKey(t.date) === curMk && !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
+  const spend = state.transactions.filter(t => normalizeMonthKey(t.date) === curMk && !isFutureTx(t) && !isAdjustmentTx(t) && !isDueReminderTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   const byAcc = {}, byCat = {};
   spend.forEach(t => {
     byAcc[t.accountId] = (byAcc[t.accountId] || 0) + parseAmount(t.amount);
@@ -1237,7 +1255,7 @@ function renderOverview() {
   const totalLoansOut = state.loans.filter(l => !isClosedLoan(l)).reduce((s, l) => s + (Number(l.outstanding) || 0), 0);
   let carUnpaid = 0; try { const _cl = computeCarLoan(state.carLoan); if (_cl.hasData && !_cl.closed) carUnpaid = _cl.unpaid || 0; } catch (e) {}
 
-  const allPeriodTxs = state.transactions.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && (state.monthFilter === 'all' || normalizeMonthKey(t.date) === state.monthFilter));
+  const allPeriodTxs = state.transactions.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && !isDueReminderTx(t) && (state.monthFilter === 'all' || normalizeMonthKey(t.date) === state.monthFilter));
   const allCredits = allPeriodTxs.filter(t => normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
   /* Bill/EMI/loan payment debit internal transfer hai — kharcha card spend me gin chuka.
      Expense debit se bahar, neeche Bill+EMI Paid me alag dikhta hai. */
@@ -1255,7 +1273,7 @@ function renderOverview() {
   document.getElementById('kpiDues').textContent = formatINR(totalCardOut + totalLoansOut + carUnpaid);
   document.getElementById('kpiAvailLimit').textContent = `Card Avail: ${formatINR(totalCardAvail)} • Loan ${formatINR(totalLoansOut)}${carUnpaid ? ' • Car ' + formatINR(carUnpaid) : ''}`;
   const todayStr = localDateStr();
-  const todayTxs = state.transactions.filter(t => txDateKey(t.date) === todayStr && !isAutoLinkedCredit(t));
+  const todayTxs = state.transactions.filter(t => txDateKey(t.date) === todayStr && !isAutoLinkedCredit(t) && !isAdjustmentTx(t) && !isDueReminderTx(t));
   const tCr = todayTxs.filter(t => normTxType(t.type) === 'credit'), tDb = todayTxs.filter(t => normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   document.getElementById('kpiTodayCredit').textContent = formatINR(tCr.reduce((s, t) => s + parseAmount(t.amount), 0));
   document.getElementById('kpiTodayCreditMeta').textContent = `${tCr.length} entry • Aaj • Tap: sirf aaj`;
@@ -1420,7 +1438,7 @@ function renderAccountSpotlight(accId, filteredTxs, curMonth) {
   let rightSummaryHtml = '';
 
   if (bank) {
-    const monthSpend = state.transactions.filter(t => t.accountId === bank.id && t.type === 'debit' && (t.date || '').startsWith(curMonth)).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const monthSpend = state.transactions.filter(t => t.accountId === bank.id && t.type === 'debit' && !isDueReminderTx(t) && (t.date || '').startsWith(curMonth)).reduce((s, t) => s + Number(t.amount || 0), 0);
     const monthCr = state.transactions.filter(t => t.accountId === bank.id && t.type === 'credit' && (t.date || '').startsWith(curMonth)).reduce((s, t) => s + Number(t.amount || 0), 0);
     leftCardHtml = `
       <div class="anim-slide-left bg-white rounded-2xl p-5 card-shadow space-y-4">
@@ -1629,7 +1647,7 @@ function renderOverviewCards() {
 function renderAccounts() {
   const curMonth = getCurrentMonthKey();
   document.getElementById('banksGrid').innerHTML = state.banks.map(b => {
-    const monthSpend = state.transactions.filter(t => t.accountId === b.id && t.type === 'debit' && normalizeMonthKey(t.date) === curMonth).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const monthSpend = state.transactions.filter(t => t.accountId === b.id && t.type === 'debit' && !isDueReminderTx(t) && normalizeMonthKey(t.date) === curMonth).reduce((s, t) => s + Number(t.amount || 0), 0);
     const monthCr = state.transactions.filter(t => t.accountId === b.id && t.type === 'credit' && normalizeMonthKey(t.date) === curMonth).reduce((s, t) => s + Number(t.amount || 0), 0);
     return `
       <div data-focus-acc="${b.id}" role="button" tabindex="0" aria-label="${escapeHtml(b.name)} status dekho" class="bg-white rounded-2xl p-4 card-shadow space-y-3 cursor-pointer active:bg-slate-50">
@@ -1747,7 +1765,7 @@ function isClosedCardEmi(c) {
 }
 function loanTotalPaid(l) {
   if (Number(l.totalPaid) > 0) return Number(l.totalPaid);
-  const tx = state.transactions.filter(t => String(t.payTarget || '') === `loan:${l.id}` || (t.type === 'debit' && String(t.merchant || '').toLowerCase().includes(String(l.name || '').toLowerCase().split(' ')[0]) && /emi|loan/i.test(`${t.merchant} ${t.category}`)));
+  const tx = state.transactions.filter(t => !isDueReminderTx(t) && (String(t.payTarget || '') === `loan:${l.id}` || (t.type === 'debit' && String(t.merchant || '').toLowerCase().includes(String(l.name || '').toLowerCase().split(' ')[0]) && /emi|loan/i.test(`${t.merchant} ${t.category}`))));
   const sum = tx.reduce((s, t) => s + (Number(t.amount) || 0), 0);
   if (sum > 0) return sum;
   return (Number(l.emi) || 0) * (Number(l.totalMonths) || 0);
@@ -2017,9 +2035,10 @@ function parseSmsText(text) {
     : /(declined|failed|unsuccessful|rejected|insufficient)/.test(low) ? 'Ye declined/failed message lagta hai — transaction save mat karo.'
     : /(will be debited|scheduled for|auto.?debit.*on)/.test(low) ? 'Ye future/scheduled debit reminder hai — abhi transaction nahi hai.' : '';
   const isPaymentReceived = /(payment\s+(?:of\s+)?(?:rs\.?|inr|₹)?\s*[0-9,]*\s*(?:has\s+been\s+)?received|received\s+(?:rs\.?|inr|₹)?\s*[0-9,]+\s*(?:towards|against|for)\s+(?:your\s+)?(?:credit\s+)?card|payment\s+credited\s+to\s+(?:your\s+)?(?:credit\s+)?card)/.test(low);
-  /* Statement pehle: "last payment received" wala statement payment nahi banega */
-  const isStatement = /(statement.*(generated|ready|available)|total amount due|minimum amount due|payment due date|bill.*generated|e-statement|statement balance)/.test(low)
-    && !/(spent on|debited by|is debited)/.test(low);
+  /* Statement / due-reminder pehle: "last payment received" wala statement payment nahi banega,
+     aur due bharne ka reminder kharcha ban kar outstanding nahi badhayega.
+     Asli spend/payment wording isDueReminderText ke andar pehle jeet ti hai. */
+  const isStatement = isDueReminderText(low);
   const isDebitStrong = /(debited\s+by|debited\s+from|is\s+debited|spent\s+on|a\/c.*debited|paid\s+to|paid\s+rs|paid\s+inr|trf\s+to|withdrawn|purchase\s+of|bill payment successful|payment made|payment successful)/.test(low);
   const isCreditStrong = isPaymentReceived || /(credited\s+to\s+your|credited\s+by|has\s+been\s+credited|received\s+(?:rs|inr|₹)|refund\s+of|cashback\s+of|salary\s+credited|deposited\s+to)/.test(low);
   const isCredit = isDebitStrong && !isCreditStrong ? false : (isCreditStrong || (/(credited|received|refund|cashback|salary|deposited)/.test(low) && !/(debited|spent|paid|trf to)/.test(low)));
@@ -2123,8 +2142,8 @@ function parseSmsText(text) {
 
   const merchMatch = text.match(/(?:trf\s+to|at|to|from|towards|for)\s+([A-Za-z0-9 &._-]{2,26}?)(?=\s+on|\s+refno|\.|,|$)/i);
   let merchant = merchMatch ? merchMatch[1].trim() : getAccountInfo(accountId).name;
-  if (isStatement) merchant = `${getAccountInfo(cardRule ? cardRule.id : accountId).name} Statement`;
-  if (payTarget) merchant = `${getAccountInfo(cardRule.id).name} Bill Payment`;
+  if (isStatement) merchant = `${getAccountInfo(cardRule ? cardRule.id : accountId).name} Due Reminder`;
+  else if (payTarget) merchant = `${getAccountInfo(cardRule.id).name} Bill Payment`;
   else if (isPaymentReceived && cardRule) merchant = `${getAccountInfo(cardRule.id).name} Payment Received`;
   let date = localDateStr();
   const dmy = text.match(/(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{4})/) || text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/) && (() => { const m = text.match(/(\d{4})-(\d{1,2})-(\d{1,2})/); return m ? [m[0], m[3], m[2], m[1]] : null; })();
@@ -2137,7 +2156,7 @@ function parseSmsText(text) {
     const d = new Date(Number(dMonY[3]), months[dMonY[2].slice(0,3).toLowerCase()], Number(dMonY[1]));
     if (d.getDate() === Number(dMonY[1])) date = localDateStr(d);
   }
-  return { type: isStatement ? 'debit' : (isCredit ? 'credit' : 'debit'), amount, accountId, category: isStatement ? 'Bills & Recharge' : category, merchant, date, payTarget, isStatement, isPaymentReceived, blockedReason, needsReview };
+  return { type: isStatement ? 'debit' : (isCredit ? 'credit' : 'debit'), amount, accountId, category: isStatement ? 'Bills & Recharge' : category, merchant, date, payTarget, isStatement, isDueReminder: isStatement, isPaymentReceived, blockedReason, needsReview };
 }
 
 /* ---------------- Payment History & Car Loan ---------------- */
@@ -2211,8 +2230,8 @@ function deleteTxById(id) {
 function renderHistory() {
   const el = document.getElementById('histList'); if (!el) return;
   const all = [...state.transactions];
-  const cr = all.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
-  const db = all.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
+  const cr = all.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && !isDueReminderTx(t) && normTxType(t.type) === 'credit' && !isAutoLinkedCredit(t));
+  const db = all.filter(t => !isFutureTx(t) && !isAdjustmentTx(t) && !isDueReminderTx(t) && normTxType(t.type) === 'debit' && !isInternalPayDebit(t));
   document.getElementById('histTotalCredit').textContent = formatINR(cr.reduce((s, t) => s + parseAmount(t.amount), 0));
   document.getElementById('histTotalDebit').textContent = formatINR(db.reduce((s, t) => s + parseAmount(t.amount), 0));
   const hp = state.histPeriod;
@@ -3585,11 +3604,11 @@ document.addEventListener('DOMContentLoaded', () => {
     const ps = document.getElementById('pPayTarget'); if (ps) ps.value = p.payTarget || '';
     const warn = document.getElementById('parseWarn');
     if (warn) {
-      const msg = p.blockedReason || (p.isStatement ? 'Ye credit card STATEMENT hai, payment nahi. iOS shortcut se statement aane par entry mat banao — amount sirf bill due hai. Save tabhi karo jab bill pay karo.' : p.needsReview || '');
+      const msg = p.blockedReason || (p.isStatement ? 'Ye credit card STATEMENT / due reminder hai, kharcha ya payment nahi. Entry mat banao — amount sirf bill due hai, outstanding isse nahi badhega. Save tabhi karo jab bill pay karo.' : p.needsReview || '');
       warn.classList.toggle('hidden', !msg);
       warn.textContent = msg;
     }
-    showToast(p.blockedReason || (p.isStatement ? 'Statement mila — payment entry nahi hai!' : (p.payTarget ? 'Card payment mila — bank debit + card due link ho gaya.' : 'Parsed! Check & Save.')));
+    showToast(p.blockedReason || (p.isStatement ? 'Due reminder mila — entry nahi banegi, outstanding nahi badhega!' : (p.payTarget ? 'Card payment mila — bank debit + card due link ho gaya.' : 'Parsed! Check & Save.')));
   });
   ['pAccount', 'pType'].forEach(id => { const el = document.getElementById(id); if (el) el.addEventListener('change', () => {
     const isBankDebit = document.getElementById('pType').value === 'debit' && state.banks.some(b => b.id === document.getElementById('pAccount').value);
@@ -3603,7 +3622,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const smsNow = document.getElementById('smsInput').value.trim();
     const recheck = smsNow ? parseSmsText(smsNow) : null;
     if (state.lastParseIsStatement || (recheck && recheck.isStatement)) {
-      showToast('Ye STATEMENT hai, payment nahi — entry save nahi hogi. Bill pay karne par debit SMS parse karo.');
+      showToast('Ye STATEMENT / due reminder hai, kharcha nahi — entry save nahi hogi, outstanding nahi badhega. Bill pay karne par debit SMS parse karo.');
       return;
     }
     if (recheck && recheck.blockedReason) { showToast(recheck.blockedReason); return; }
