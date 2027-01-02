@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-01b'; /* cache-bust: index.html me app.js?v= isi se match kare (20270101b) */
+const APP_VERSION = '2027-01-02a'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102a) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -2276,7 +2276,8 @@ function parseDMY(s) {
 }
 function carEmiDue(e, emiAmount) {
   const total = parseAmount(e && (e.totalAmount ?? e.emiAmount)) || emiAmount || 0;
-  return Math.max(0, total - parseAmount(e && e.penalty) - parseAmount(e && e.bounce) - parseAmount(e && e.ecs));
+  /* Penalty/bounce/ECS kabhi negative nahi (pehle bharne par 0) */
+  return Math.max(0, total - Math.max(0, parseAmount(e && e.penalty)) - Math.max(0, parseAmount(e && e.bounce)) - Math.max(0, parseAmount(e && e.ecs)));
 }
 function normPayerName(n){
   const t=String(n||'').toLowerCase();
@@ -2300,14 +2301,20 @@ function carRowPayments(e, emiAmount){
   const out = [];
   const payBy = normPayerName(e.payBy);
   if (pay > 0) out.push({ name: payBy || 'PayBy nahi likha', amount: pay, kind: 'pay' });
-  let diff = parseAmount(e.difference);
-  if (!(diff > 0)) {
+  /* Sheet col M ka difference signed hota hai: zyada bharne par negative
+     (jaise 13,000 bharne par -473, 25,000 par -12,473) — ye settlement
+     naam ke total se minus hoga, ignore karne se total ₹15,311 zyada
+     ho jata tha. Difference sync me maujud ho (negative/zero bhi) to
+     wahi lo; fallback sirf tab jab field hi na aaya ho. */
+  const hasDiff = e.difference !== undefined && e.difference !== null && String(e.difference).trim() !== '';
+  let diff = hasDiff ? parseAmount(e.difference) : 0;
+  if (!hasDiff) {
     const due = carEmiDue(e, emiAmount || parseAmount(e.emiAmount) || 12527);
     diff = Math.max(0, due - pay);
   }
   /* Difference EMI amount se zyada ho to wo asli settlement nahi, data gadbad hai */
   const cap = parseAmount(e.emiAmount) || emiAmount || 12527;
-  if (diff > 0 && diff <= cap) {
+  if (diff !== 0 && diff <= cap && diff >= -cap) {
     const leftRaw = String(e.leftPay || '').trim();
     const leftName = (leftRaw && /[a-zA-Z]/.test(leftRaw) ? normPayerName(leftRaw) : '')
       || normPayerName(e.settledBy || e.finalSettledBy || e.settlementBy || e.leftPayBy)
@@ -2947,7 +2954,7 @@ function initPaiseDiye() {
 }
 
 /* ============================================================
-   TRIP / PARTY HISAAB — v20270101b
+   TRIP / PARTY HISAAB — v20270102a
    Data SIRF phone-local hai (alag localStorage key), Google Sheet
    sync / saveState isse kabhi overwrite nahi karta. Sheet me hisaab
    daalne ke liye link + CSV download + copy export hai — koi jhootha
