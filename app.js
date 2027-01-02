@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-02c'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102c) */
+const APP_VERSION = '2027-01-02d'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102d) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -685,33 +685,36 @@ function getAccountInfo(id) {
   return { id: id || 'other', name: (tx && tx.accountName) || id || 'Other', group: 'bank', color: '#64748b' };
 }
 
-function isAxisShared(c) { return AXIS_SHARED_IDS.includes(c.id); }
-
-function getAxisSharedLimit() {
-  const first = state.cards.find(x => isAxisShared(x));
-  return first ? (Number(first.limit) || 0) : 0; /* koi Axis card nahi to phantom limit nahi */
+function sharedGroupOf(c){
+  if(!c) return '';
+  const g=String(c.sharedGroup||'').trim();
+  if(g) return g;
+  return AXIS_SHARED_IDS.includes(c.id)?'Axis':'';
 }
-
-function getAxisSharedUsed(excludeId = null, overrideUsed = 0) {
-  return state.cards.reduce((sum, x) => {
-    if (!isAxisShared(x)) return sum;
-    if (x.id === excludeId) return sum + overrideUsed;
-    return sum + (Number(x.outstanding) || 0) + (Number(x.emiOutstanding) || 0);
-  }, 0);
+function isAxisShared(c){ return !!sharedGroupOf(c); } /* naam purana, ab har shared group */
+function sharedGroupCards(c){ const g=sharedGroupOf(c); return g?state.cards.filter(x=>sharedGroupOf(x).toLowerCase()===g.toLowerCase()):[c]; }
+function getSharedLimit(c){ const cards=sharedGroupCards(c); return cards.length?Math.max(...cards.map(x=>Number(x.limit)||0)):0; }
+function getSharedUsed(c,excludeId=null,overrideUsed=0){
+  return sharedGroupCards(c).reduce((sum,x)=>{
+    if(x.id===excludeId) return sum+overrideUsed;
+    return sum+(Number(x.outstanding)||0)+(Number(x.emiOutstanding)||0);
+  },0);
 }
-
+function getAxisSharedLimit(){ const c=state.cards.find(x=>sharedGroupOf(x)==='Axis'); return c?getSharedLimit(c):0; }
+function getAxisSharedUsed(excludeId=null,overrideUsed=0){ const c=state.cards.find(x=>sharedGroupOf(x)==='Axis'); return c?getSharedUsed(c,excludeId,overrideUsed):0; }
 function getCardAvailable(c) {
-  if (isAxisShared(c)) return Math.max(0, getAxisSharedLimit() - getAxisSharedUsed());
+  if (isAxisShared(c)) return Math.max(0, getSharedLimit(c) - getSharedUsed(c));
   return Math.max(0, (Number(c.limit) || 0) - (Number(c.outstanding) || 0) - (Number(c.emiOutstanding) || 0));
 }
-
 function getTotalCardAvailable() {
-  const nonAxisAvail = state.cards.filter(c => !isAxisShared(c)).reduce((s, c) => s + getCardAvailable(c), 0);
-  const hasAxis = state.cards.some(c => isAxisShared(c));
-  const axisAvail = hasAxis ? Math.max(0, getAxisSharedLimit() - getAxisSharedUsed()) : 0;
-  return nonAxisAvail + axisAvail;
+  const seen=new Set(); let total=0;
+  state.cards.forEach(c=>{
+    const g=sharedGroupOf(c).toLowerCase();
+    if(g){ if(seen.has(g)) return; seen.add(g); }
+    total+=getCardAvailable(c);
+  });
+  return total;
 }
-
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -1556,10 +1559,10 @@ function renderAccountSpotlight(accId, filteredTxs, curMonth) {
   } else if (card) {
     const shared = isAxisShared(card);
     const rule = getCardRule(card.id);
-    const effLimit = shared ? getAxisSharedLimit() : (Number(card.limit) || 0);
+    const effLimit = shared ? getSharedLimit(card) : (Number(card.limit) || 0);
     const out = Number(card.outstanding) || 0;
     const emiOut = Number(card.emiOutstanding) || 0;
-    const totalUsed = shared ? getAxisSharedUsed() : (out + emiOut);
+    const totalUsed = shared ? getSharedUsed(card) : (out + emiOut);
     const avail = getCardAvailable(card);
     const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
     const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
@@ -1571,7 +1574,7 @@ function renderAccountSpotlight(accId, filteredTxs, curMonth) {
           <div class="flex items-center gap-3 min-w-0">
             <span class="w-3 h-10 rounded-full shrink-0" style="background:${card.color}"></span>
             <div class="min-w-0">
-              <span class="text-[10px] font-bold uppercase tracking-wider ${shared ? 'text-fuchsia-700 bg-fuchsia-50' : 'text-indigo-700 bg-indigo-50'} px-2 py-0.5 rounded-md">${shared ? 'Shared Axis Card' : 'Credit Card'}</span>
+              <span class="text-[10px] font-bold uppercase tracking-wider ${shared ? 'text-fuchsia-700 bg-fuchsia-50' : 'text-indigo-700 bg-indigo-50'} px-2 py-0.5 rounded-md">${shared ? 'Shared Limit: '+escapeHtml(sharedGroupOf(card)) : 'Credit Card'}</span>
               <h3 class="text-lg font-bold text-slate-900 truncate mt-1">${escapeHtml(card.name)}</h3>
             </div>
           </div>
@@ -1690,8 +1693,8 @@ function renderOverviewCards() {
     const shared = isAxisShared(c);
     const out = Number(c.outstanding) || 0;
     const emiOut = Number(c.emiOutstanding) || 0;
-    const totalUsed = shared ? getAxisSharedUsed() : (out + emiOut);
-    const effLimit = shared ? getAxisSharedLimit() : (Number(c.limit) || 0);
+    const totalUsed = shared ? getSharedUsed(card) : (out + emiOut);
+    const effLimit = shared ? getSharedLimit(c) : (Number(c.limit) || 0);
     const avail = getCardAvailable(c);
     const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
     const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
@@ -1748,8 +1751,8 @@ function renderAccounts() {
   document.getElementById('cardsGrid').innerHTML = state.cards.length ? state.cards.map(c => {
     const shared = isAxisShared(c);
     const rule = getCardRule(c.id);
-    const effLimit = shared ? getAxisSharedLimit() : (Number(c.limit) || 0);
-    const totalUsed = shared ? getAxisSharedUsed() : ((Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0));
+    const effLimit = shared ? getSharedLimit(c) : (Number(c.limit) || 0);
+    const totalUsed = shared ? getSharedUsed(c) : ((Number(c.outstanding) || 0) + (Number(c.emiOutstanding) || 0));
     const avail = getCardAvailable(c);
     const pct = effLimit > 0 ? Math.min(100, Math.round((totalUsed / effLimit) * 100)) : 0;
     const barColor = pct > 50 ? 'bg-rose-500' : pct > 30 ? 'bg-amber-500' : 'bg-emerald-500';
@@ -1767,6 +1770,7 @@ function renderAccounts() {
               <p class="text-sm font-bold text-slate-900 truncate">${escapeHtml(c.name)}</p>
             </div>
             <p class="text-[11px] text-slate-500 mt-0.5">Due: ${escapeHtml(c.dueDate || 'Not set')} • ${rule.monthlyRate}%/mo</p>
+            ${shared?`<p class="text-[11px] font-semibold text-fuchsia-700 mt-0.5">Shared Limit: ${escapeHtml(sharedGroupOf(c))} • Combined Limit ${formatINR(effLimit)} • Dono ka used ${formatINR(totalUsed)}</p>`:''}
           </div>
           <span class="flex gap-1 shrink-0"><button data-edit-card="${c.id}" class="text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50 px-2 py-1 rounded-lg">Edit</button>
           <button data-remove-card="${c.id}" class="text-[11px] font-semibold text-rose-600 hover:bg-rose-50 px-2 py-1 rounded-lg">Remove</button></span>
@@ -3720,9 +3724,11 @@ function updateAvailPreview() {
     }else el.textContent='Principal + months dalo, baaki app calculate karega.';
   });
 
-  if (AXIS_SHARED_IDS.includes(id)) {
-    const sharedUsed = getAxisSharedUsed(id, out + emi);
-    document.getElementById('eaAvailPreview').textContent = `Axis Shared Available: ${formatINR(Math.max(0, lim - sharedUsed))} (Total Axis Used: ${formatINR(sharedUsed)})`;
+  const grp=(document.getElementById('eaSharedGroup')?.value||'').trim() || (AXIS_SHARED_IDS.includes(id)?'Axis':'');
+  if (grp) {
+    const members=state.cards.filter(x=>x.id!==id && sharedGroupOf(x).toLowerCase()===grp.toLowerCase());
+    const sharedUsed=members.reduce((s,x)=>s+(Number(x.outstanding)||0)+(Number(x.emiOutstanding)||0),0)+out+emi;
+    document.getElementById('eaAvailPreview').textContent = `Shared Available (${grp}): ${formatINR(Math.max(0, lim - sharedUsed))} (Dono card total used: ${formatINR(sharedUsed)} / Limit ${formatINR(lim)})`;
   } else {
     document.getElementById('eaAvailPreview').textContent = `Available Limit: ${formatINR(Math.max(0, lim - out - emi))}`;
   }
@@ -4122,6 +4128,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('eaOutstanding').value = card.outstanding || 0;
     document.getElementById('eaDueDate').value = card.dueDate || '';
     document.getElementById('eaStatementDay').value = card.statementDay || '';
+    document.getElementById('eaSharedGroup').value = sharedGroupOf(card);
     document.getElementById('eaEmiRate').value = card.emiRateAnnual || getCardRule(card.id).emiRateAnnual;
     renderEmiPlanRows(normalizeEmiPlans(card), card.emiRateAnnual || getCardRule(card.id).emiRateAnnual);
     document.getElementById('eaNameWrap').classList.add('hidden');
@@ -4150,7 +4157,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const modal = document.getElementById('editAccountModal');
     document.getElementById('eaId').value = ''; document.getElementById('eaGroup').value = 'card';
     document.getElementById('editAccTitle').textContent = 'Add New Credit Card';
-    ['eaName', 'eaDueDate', 'eaStatementDay'].forEach(id => document.getElementById(id).value = '');
+    ['eaName', 'eaDueDate', 'eaStatementDay', 'eaSharedGroup'].forEach(id => document.getElementById(id).value = '');
     ['eaLimit', 'eaOutstanding'].forEach(id => document.getElementById(id).value = 0); renderEmiPlanRows([],16);
     document.getElementById('eaEmiRate').value = 16;
     document.getElementById('eaNameWrap').classList.remove('hidden');
@@ -4160,7 +4167,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('histSearch').addEventListener('input', e => { state.histSearch = e.target.value.trim(); renderHistory(); });
   document.getElementById('histType').addEventListener('change', e => { state.histType = e.target.value; renderHistory(); });
-  ['eaLimit', 'eaOutstanding', 'eaEmiRate'].forEach(id => document.getElementById(id).addEventListener('input', updateAvailPreview));
+  ['eaLimit', 'eaOutstanding', 'eaEmiRate', 'eaSharedGroup'].forEach(id => document.getElementById(id).addEventListener('input', updateAvailPreview));
   document.getElementById('eaEmiPlans').addEventListener('input', updateAvailPreview);
   document.getElementById('eaEmiPlans').addEventListener('click', e=>{
     const rm=e.target.closest('[data-remove-plan]'); if(!rm) return;
@@ -4213,8 +4220,9 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       if (c) {
         const newLim = parseFloat(document.getElementById('eaLimit').value) || 0;
-        if (isAxisShared(c)) state.cards.forEach(x => { if (isAxisShared(x)) x.limit = newLim; });
-        else c.limit = Math.max(0, newLim);
+        c.sharedGroup = (document.getElementById('eaSharedGroup').value || '').trim();
+        c.limit = Math.max(0, newLim);
+        if (c.sharedGroup) state.cards.forEach(x => { if (sharedGroupOf(x).toLowerCase() === c.sharedGroup.toLowerCase()) x.limit = c.limit; });
         c.outstanding = Math.max(0, parseFloat(document.getElementById('eaOutstanding').value) || 0);
         c.dueDate = document.getElementById('eaDueDate').value.trim();
         c.statementDay = Math.min(31, Math.max(0, parseInt(document.getElementById('eaStatementDay').value,10)||0));

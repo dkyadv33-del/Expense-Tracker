@@ -810,6 +810,12 @@
               <p class="text-[10px] text-slate-400 mt-0.5">Bill banne ki tarikh. Iske baad ka kharcha next cycle me jayega. Statement par likhi hoti hai.</p>
             </div>
             <div>
+              <label for="eaSharedGroup" class="block text-xs font-semibold text-slate-600 mb-1">Shared Limit Group</label>
+              <input id="eaSharedGroup" type="text" list="eaSharedGroups" placeholder="e.g. RBL (khaali = alag limit)" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
+              <datalist id="eaSharedGroups"><option value="RBL"></option><option value="Axis"></option></datalist>
+              <p class="text-[10px] text-slate-400 mt-0.5">Do card ek hi limit share karein to dono me same naam likho — jaise RBL aur RBL Quick dono me <strong>RBL</strong>. Limit ek baar ginegi, available dono ke outstanding se ghatega.</p>
+            </div>
+            <div>
               <label for="eaEmiRate" class="block text-xs font-semibold text-slate-600 mb-1">EMI Interest (% p.a.)</label>
               <input id="eaEmiRate" type="number" inputmode="decimal" step="0.1" min="0" placeholder="16" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl" />
             </div>
@@ -1038,6 +1044,6 @@
   </div>
 
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <script src="app.js?v=20270102c"></script>
+  <script src="app.js?v=20270102d"></script>
 </body>
 </html>
