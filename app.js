@@ -734,14 +734,30 @@ function escapeHtml(str) {
   return String(str || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]));
 }
 
-function showToast(msg) {
+function hideToast() {
   const t = document.getElementById('toast');
-  document.getElementById('toastMsg').textContent = msg;
-  t.classList.remove('hidden');
+  if (!t) return;
+  t.classList.add('hidden'); t.classList.remove('flex');
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => t.classList.add('hidden'), 2600);
+}
+/* Popup/toast: success par khud band, error par wajah + band karne ka button.
+   flex+hidden dono class ek saath rehne se toast atka rehta tha — ab toggle sahi hai. */
+function showToast(msg, opts = {}) {
+  const t = document.getElementById('toast');
+  if (!t) return;
+  const isErr = !!opts.error || /fail|galat|nahi|required|wrong|error/i.test(String(msg));
+  document.getElementById('toastMsg').textContent = msg;
+  const closeBtn = document.getElementById('toastClose');
+  if (closeBtn) closeBtn.classList.toggle('hidden', !isErr);
+  t.classList.remove('hidden'); t.classList.add('flex');
+  clearTimeout(window._toastTimer);
+  /* Error thodi der zyada dikhe taaki wajah padh sake, phir khud band */
+  window._toastTimer = setTimeout(hideToast, isErr ? 6000 : 2600);
 }
 
+document.addEventListener('click', e => {
+  if (e.target.closest && e.target.closest('#toastClose')) hideToast();
+});
 function getAllAccountsList() {
   const list = [];
   state.banks.forEach(b => list.push({ id: b.id, name: b.name, group: 'bank', color: b.color }));
@@ -3629,7 +3645,7 @@ function initHero() {
   /* --- Three.js: halke tairte coins + glass cards --- */
   function threeScene() {
     const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(1); /* halka: GPU par bojh kam */
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, 2, 0.1, 100);
     camera.position.z = 14;
@@ -3678,7 +3694,7 @@ function initHero() {
       s: 0.3 + Math.random() * 0.7, p: Math.random() * 6.28, blue: Math.random() < 0.35
     }));
     function resize() {
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const dpr = 1;
       canvas.width = (wrap.clientWidth || 320) * dpr;
       canvas.height = (wrap.clientHeight || 200) * dpr;
     }
@@ -3701,9 +3717,18 @@ function initHero() {
   try { frame = (typeof THREE !== 'undefined') ? threeScene() : canvasScene(); }
   catch (e) { try { frame = canvasScene(); } catch (e2) { frame = null; } }
   if (!frame) return;
-  /* Freeze fix (2 Jan): lagatar rAF animation + backdrop-blur ne app
-     hang kar diya tha. Sirf ek static frame banao, loop bilkul nahi. */
-  try { frame(performance.now()); } catch (e) {}
+  /* Animation wapas (Đeepak) par halka: ~30fps throttle, sirf Overview tab
+     dikh raha ho aur page visible ho tabhi chale; hidden/other tab par ruk
+     jaye. Heavy blur wapas nahi laya gaya. */
+  let lastT = 0;
+  function loop(t) {
+    raf = 0;
+    if (!visible()) return;
+    if (!lastT || t - lastT >= 33) { lastT = t; try { frame(t); } catch (e) { return; } }
+    raf = requestAnimationFrame(loop);
+  }
+  window._heroResume = () => { if (visible() && !raf) raf = requestAnimationFrame(loop); };
+  if (visible()) raf = requestAnimationFrame(loop);
 }
 
 /* ---------------- Tab Persistence & Modals ---------------- */
@@ -3728,7 +3753,7 @@ function switchTab(tabId) {
     btn.setAttribute('aria-current', a ? 'page' : 'false');
   });
   window.scrollTo({ top: 0, behavior: 'auto' });
-  if (safeTab === 'overview') renderOverview();
+  if (safeTab === 'overview') { renderOverview(); if (window._heroResume) window._heroResume(); }
   if (safeTab === 'accounts') renderAccounts();
   if (safeTab === 'loans') renderLoans();
   if (safeTab === 'history') renderHistory();
