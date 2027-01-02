@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-02a'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102a) */
+const APP_VERSION = '2027-01-02c'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102c) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -131,7 +131,7 @@ const DEFAULT_CARDS = [
   { id: 'axis_flipkart', name: 'Axis Flipkart', color: '#9d174d', limit: 17000, outstanding: 0, dueDate: '12th', statementDay: 22, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
   { id: 'axis_neo', name: 'Axis Neo', color: '#be185d', limit: 17000, outstanding: 0, dueDate: '15th', statementDay: 25, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
   { id: 'axis_amaze', name: 'Axis Amaze', color: '#7e22ce', limit: 17000, outstanding: 0, dueDate: '18th', statementDay: 28, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
-  { id: 'onecard', name: 'OneCard', color: '#0f172a', limit: 25000, outstanding: 0, dueDate: '20th', statementDay: 30, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
+  { id: 'onecard', name: 'OneCard', color: '#0f172a', limit: 25000, outstanding: 0, dueDate: '20th', statementDay: 22, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
   { id: 'kotak_ledge', name: 'Kotak Ledge', color: '#b91c1c', limit: 37500, outstanding: 0, dueDate: '22nd', statementDay: 2, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
   { id: 'idfc_swyp', name: 'IDFC FIRST SWYP', color: '#7f1d1d', limit: 25000, outstanding: 0, dueDate: '25th', statementDay: 5, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
   { id: 'rbl', name: 'RBL', color: '#1e3a8a', limit: 25000, outstanding: 0, dueDate: '5th', statementDay: 15, emiOutstanding: 0, emiMonthly: 0, emiTotalMonths: 0, emiRemMonths: 0, emiRateAnnual: 16 },
@@ -259,6 +259,79 @@ function calcMadAndInterest(cardId, totalBillDue, emiIncluded = 0, paidAmount = 
   };
 }
 
+
+/* ---- Card EMI plans: ek card par kai EMI. Sirf outstanding principal dalna hai,
+   monthly EMI + remaining payable (interest+GST) app calculate karta hai.
+   Aggregates (emiOutstanding/emiMonthly/...) plans se bante hain taaki purana
+   hisaab/sync na toote. Purani single EMI = Plan 1 migrate hoti hai. ---- */
+function planMonthly(p, card){
+  const stored=Number(p&&p.monthlyEmi)||0;
+  if(stored>0) return stored;
+  const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
+  if(prin<=0||n<=0) return 0;
+  const rate=Number(p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
+  return round2(calcEmiSchedule(prin,rate,n).baseEmi);
+}
+function planRemainingPayable(p,card){
+  const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
+  if(prin<=0) return 0;
+  const rate=Number(p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
+  if(n<=0) return round2(prin);
+  const sch=calcEmiSchedule(prin,rate,n);
+  const mo=planMonthly(p,card);
+  /* Bank EMI stored ho to wahi sach hai: bacha payable = EMI x months + GST(interest par) */
+  return round2(Math.max(prin, mo*n) + sch.totalGst);
+}
+function normalizeEmiPlans(card){
+  if(!card) return [];
+  let plans=Array.isArray(card.emiPlans)?card.emiPlans.filter(p=>p&&typeof p==='object'):[];
+  plans=plans.map((p,i)=>({id:String(p.id||('plan'+(i+1))),name:String(p.name||('EMI '+(i+1))),
+    principal:Math.max(0,parseAmount(p.principal)),monthlyEmi:Math.max(0,parseAmount(p.monthlyEmi)),
+    totalMonths:Math.max(0,parseInt(p.totalMonths,10)||0),remMonths:Math.max(0,parseInt(p.remMonths,10)||0),
+    rateAnnual:Number(p.rateAnnual)||Number(card.emiRateAnnual)||16}));
+  if(!plans.length && ((Number(card.emiOutstanding)||0)>0||(Number(card.emiMonthly)||0)>0)){
+    plans=[{id:'plan1',name:'EMI 1',principal:Math.max(0,Number(card.emiOutstanding)||0),
+      monthlyEmi:Math.max(0,Number(card.emiMonthly)||0),totalMonths:Number(card.emiTotalMonths)||0,
+      remMonths:Number(card.emiRemMonths)||0,rateAnnual:Number(card.emiRateAnnual)||16}];
+  }
+  card.emiPlans=plans;
+  syncCardEmiAggregates(card);
+  return plans;
+}
+function syncCardEmiAggregates(card){
+  const plans=Array.isArray(card.emiPlans)?card.emiPlans:[];
+  if(!plans.length) return; /* plan nahi to purane aggregate chhedo mat */
+  card.emiOutstanding=round2(plans.reduce((s,p)=>s+(Number(p.principal)||0),0));
+  card.emiMonthly=round2(plans.reduce((s,p)=>s+planMonthly(p,card),0));
+  card.emiRemMonths=Math.max(0,...plans.map(p=>parseInt(p.remMonths,10)||0));
+  card.emiTotalMonths=Math.max(0,...plans.map(p=>parseInt(p.totalMonths,10)||0));
+}
+function cardEmiRemainingPayable(card){
+  return round2(normalizeEmiPlans(card).reduce((s,p)=>s+planRemainingPayable(p,card),0));
+}
+/* EMI payment plans me ghatao (specific plan ho to wahi, warna FIFO).
+   direction -1 = reverse (delete/edit). Principal monthly EMI se zyada nahi ghatta
+   ek payment me jab tak amount bada na ho (foreclosure me pura ghat sakta hai). */
+function applyEmiPaymentToPlans(card,amt,direction,planId){
+  const plans=normalizeEmiPlans(card);
+  if(!plans.length){ card.emiOutstanding=Math.max(0,round2((Number(card.emiOutstanding)||0)-amt*direction)); return; }
+  let left=amt;
+  const order=planId?plans.filter(p=>p.id===planId):plans;
+  const targets=order.length?order:plans;
+  for(const p of targets){
+    if(left<=0.004) break;
+    if(direction>0){
+      const cut=Math.min(left,Number(p.principal)||0);
+      p.principal=round2(p.principal-cut); left=round2(left-cut);
+      if(p.remMonths>0) p.remMonths=Math.max(0,p.remMonths-1);
+    }else{
+      p.principal=round2((Number(p.principal)||0)+left); left=0;
+      p.remMonths=(parseInt(p.remMonths,10)||0)+1;
+    }
+  }
+  syncCardEmiAggregates(card);
+}
+
 function getDaysUntilDueDay(dueDateStr) {
   if (!dueDateStr) return null;
   const match = String(dueDateStr).match(/\d{1,2}/);
@@ -303,10 +376,10 @@ function getBillingCycle(card, now=new Date()){
   if(due<=lastStmt) due=dateOnDay(lastStmt.getFullYear(),lastStmt.getMonth()+1,dueDay);
   /* DMY (22-12-2026) dates bhi chalein — txDateKey dono format samajhta hai */
   const txDate=t=>{const k=txDateKey(t.date);if(!k)return null;const d=new Date(k+'T00:00:00');return isNaN(d)?null:d;};
-  const inRange=(t,a,b)=>{const d=txDate(t);return d&&d>a&&d<=b;};
+  const inRange=(t,a,b)=>{const d=txDate(t);return d&&d>=a&&d<b;}; /* statement tarikh ka kharcha next bill me (OneCard 22 ko use -> 22 Jan bill) */
   const spends=state.transactions.filter(t=>t.accountId===card.id&&normTxType(t.type)==='debit'&&!t.payTarget&&!isDueReminderTx(t));
   const billedSpend=spends.filter(t=>inRange(t,prevStmt,lastStmt)).reduce((x,t)=>x+parseAmount(t.amount),0);
-  const currentSpend=spends.filter(t=>{const d=txDate(t);return d&&d>lastStmt&&d<=nextStmt&&d<=today;}).reduce((x,t)=>x+parseAmount(t.amount),0);
+  const currentSpend=spends.filter(t=>{const d=txDate(t);return d&&d>=lastStmt&&d<nextStmt&&d<=today;}).reduce((x,t)=>x+parseAmount(t.amount),0);
   /* Payment window: (lastStmt, due] — future-dated payment nahi ginta.
      Due nikal gaya ho to late payment next statement tak is bill me ginta hai. */
   const payUpper=due<today?(today<nextStmt?today:nextStmt):due;
@@ -336,20 +409,26 @@ function getBillingCycle(card, now=new Date()){
   if(billMarkedPaid) billedDue=0; /* Paid button se mark — is statement ka bill paid */
   return {stmtDay,dueDay,lastStmt,nextStmt,due,billedSpend,currentSpend,paidAfterStmt,billedDue,billMarkedPaid,hasTx,outstanding,
     dueInDays:Math.round((due-today)/86400000),
-    cycleLabel:`${fmtD(new Date(lastStmt.getTime()+86400000))} – ${fmtD(nextStmt)}`,
-    billedLabel:`${fmtD(new Date(prevStmt.getTime()+86400000))} – ${fmtD(lastStmt)}`};
+    cycleLabel:`${fmtD(lastStmt)} – ${fmtD(new Date(nextStmt.getTime()-86400000))} • bill ${fmtD(nextStmt)}`,
+    billedLabel:`${fmtD(prevStmt)} – ${fmtD(new Date(lastStmt.getTime()-86400000))}`};
 }
 function billingHtml(c){
   const b=getBillingCycle(c);
   const dueTxt=b.billedDue<=0?'Paid ✓ — koi bill due nahi':b.dueInDays<0?`${Math.abs(b.dueInDays)} din overdue`:b.dueInDays===0?'AAJ due hai':`${b.dueInDays} din me due`;
+  const emiPrin=Number(c.emiOutstanding)||0;
+  const totalOut=round2(b.outstanding+emiPrin);
+  const emiInBill=Math.min(b.billedDue, Number(c.emiMonthly)||0);
+  const minDue=b.billedDue>0?calcMadAndInterest(c.id,b.billedDue,emiInBill).mad:0;
+  const payBtn=(kind,label,amt,cls)=>amt>0.004?`<button type="button" data-pay-card="${escapeHtml(c.id)}" data-pay-kind="${kind}" data-pay-amt="${round2(amt)}" data-pay-name="${escapeHtml(c.name)}" class="text-[10px] font-bold text-white ${cls} px-2 py-1.5 rounded-lg flex-1">${label}<br>${formatINR(amt)}</button>`:'';
   return `<div class="bg-indigo-50/70 border border-indigo-100 rounded-xl px-2.5 py-2 text-[11px] space-y-1">
-    <div class="flex justify-between"><span class="text-indigo-900 font-semibold">🧾 Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
+    <div class="flex justify-between"><span class="text-indigo-900 font-semibold">🧾 Current Due / Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
     <div class="flex justify-between"><span class="text-slate-600">Due ${fmtD(b.due)} • ${dueTxt}</span><span class="text-slate-500">Stmt ${b.stmtDay} tarikh</span></div>
     <div class="flex justify-between"><span class="text-slate-600">Next cycle (${b.cycleLabel})</span><strong class="text-indigo-700">${formatINR(b.currentSpend)}</strong></div>
+    <div class="flex justify-between"><span class="text-slate-600">Total Outstanding (bill + EMI principal)</span><strong class="text-slate-800">${formatINR(totalOut)}</strong></div>
     ${b.billedDue>0&&b.dueInDays<-3&&lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays)?`<p class="text-[10px] text-rose-700">Late fee ~${formatINR(lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).total)} lag sakta hai (${lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).label} + GST) — due me nahi juda hai.</p>`:''}
-    <div class="flex items-center justify-between gap-2"><p class="text-[10px] text-slate-400">Statement ke baad ka kharcha next bill me aayega.</p>
-    ${b.billMarkedPaid?`<button type="button" data-unmark-paid="bill:${escapeHtml(c.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg shrink-0">Paid ✓ (undo)</button>`
-      :b.billedDue>0?`<button type="button" data-mark-paid-bill="${escapeHtml(c.id)}" data-mark-amt="${round2(b.billedDue)}" data-mark-stmt="${localDateStr(b.lastStmt)}" data-mark-name="${escapeHtml(c.name)} bill" class="text-[10px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2 py-1 rounded-lg shrink-0">Paid ✓ karo</button>`:''}</div></div>`;
+    <p class="text-[10px] text-slate-400">Statement tarikh ka kharcha next bill me aayega. Paid chuno — entry banegi, bank chun kar save karna hai.</p>
+    ${b.billMarkedPaid?`<button type="button" data-unmark-paid="bill:${escapeHtml(c.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg">Paid ✓ (undo)</button>`
+      :`<div class="flex gap-1.5">${payBtn('total','Total Outstanding',totalOut,'bg-indigo-600 hover:bg-indigo-700')}${payBtn('current','Current Due',b.billedDue,'bg-emerald-600 hover:bg-emerald-700')}${payBtn('minimum','Minimum Due',minDue,'bg-amber-600 hover:bg-amber-700')}</div>`}</div>`;
 }
 
 function getOverdueInfo(dueDateStr, matchNames, targets, dueAmount) {
@@ -429,33 +508,25 @@ function getUpcomingEmis() {
     });
   });
 
-  // Credit Card EMIs
+  // Credit Card EMIs — har plan alag row (ek card par 2+ EMI)
   state.cards.forEach(c => {
-    const emiOut = Number(c.emiOutstanding) || 0;
-    const emiMo = Number(c.emiMonthly) || 0;
-    if (isClosedCardEmi(c)) return;
-    if (emiOut <= 0 && emiMo <= 0) return;
-    const rate = Number(c.emiRateAnnual) || getCardRule(c.id).emiRateAnnual;
-    const monthlyInterestEst = emiOut * (rate / 12 / 100);
-    const gstEst = monthlyInterestEst * 0.18;
-    const dueInfo = getDaysUntilDueDay(c.dueDate);
-    items.push({
-      id: c.id,
-      name: `${c.name} EMI`,
-      provider: 'Card EMI',
-      amount: emiMo,
-      gstEstimate: gstEst,
-      totalHit: emiMo + gstEst,
-      dueDate: c.dueDate || 'Not set',
-      dueInfo,
-      remainingPrincipal: emiOut,
-      totalMonths: Number(c.emiTotalMonths) || 0,
-      remMonths: Number(c.emiRemMonths) || 0,
-      monthlyInterestEst,
-      rateAnnual: rate,
-      targets: [`card_emi:${c.id}`],
-      issuer: issuerOfCard(c.id),
-      source: 'card'
+    const plans=normalizeEmiPlans(c).filter(p=>(Number(p.principal)||0)>0||planMonthly(p,c)>0);
+    plans.forEach(p=>{
+      const rate=Number(p.rateAnnual)||Number(c.emiRateAnnual)||getCardRule(c.id).emiRateAnnual;
+      const mo=planMonthly(p,c);
+      const monthlyInterestEst=(Number(p.principal)||0)*(rate/12/100);
+      const gstEst=monthlyInterestEst*0.18;
+      items.push({
+        id:`${c.id}:${p.id}`, cardId:c.id, planId:p.id,
+        name:`${c.name} ${p.name||'EMI'}`,
+        provider:'Card EMI', amount:mo, gstEstimate:gstEst, totalHit:mo+gstEst,
+        dueDate:c.dueDate||'Not set', dueInfo:getDaysUntilDueDay(c.dueDate),
+        remainingPrincipal:Number(p.principal)||0,
+        remainingPayable:planRemainingPayable(p,c),
+        totalMonths:Number(p.totalMonths)||0, remMonths:Number(p.remMonths)||0,
+        monthlyInterestEst, rateAnnual:rate,
+        targets:[`card_emi:${c.id}:${p.id}`], issuer:issuerOfCard(c.id), source:'card'
+      });
     });
   });
 
@@ -488,7 +559,7 @@ function normalizeStateData(p) {
   const clean = (arr, fields) => Array.isArray(arr) ? arr.filter(x => x && typeof x === 'object').map(x => numFields({ ...x }, fields)) : undefined;
   return {
     banks: clean(p.banks, ['balance']),
-    cards: clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths']),
+    cards: (clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths'])||[]).map(c=>{if(Array.isArray(c.emiPlans))c.emiPlans=c.emiPlans.filter(x=>x&&typeof x==='object').map(x=>({...x,principal:parseAmount(x.principal),monthlyEmi:parseAmount(x.monthlyEmi)}));return c;}),
     loans: clean(p.loans, ['outstanding','emi','totalMonths','remMonths','totalPaid']),
     transactions: Array.isArray(p.transactions) ? p.transactions.filter(t => t && typeof t === 'object').map(t => ({ ...t, type: normTxType(t.type), amount: Math.abs(parseAmount(t.amount)) })) : undefined,
     paidMarks: (p.paidMarks && typeof p.paidMarks === 'object' && !Array.isArray(p.paidMarks)) ? p.paidMarks : undefined,
@@ -528,11 +599,14 @@ function loadState() {
       if (!p) return;
       if (Array.isArray(p.banks)) state.banks = p.banks; /* khaali list bhi valid hai — defaults wapas nahi aayenge */
       if (Array.isArray(p.cards)) { /* saare card remove kiye to khaali hi rahega */
-        state.cards = p.cards.map(c => ({
-          ...c,
-          emiRateAnnual: c.emiRateAnnual != null && c.emiRateAnnual !== '' ? Number(c.emiRateAnnual) : getCardRule(c.id).emiRateAnnual,
-          statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
-        }));
+        state.cards = p.cards.map(c => {
+          const card={...c,
+            emiRateAnnual: c.emiRateAnnual != null && c.emiRateAnnual !== '' ? Number(c.emiRateAnnual) : getCardRule(c.id).emiRateAnnual,
+            statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0};
+          if(card.id==='onecard' && card.statementDay===30) card.statementDay=22; /* 22 ko use -> bill 22 Jan */
+          normalizeEmiPlans(card);
+          return card;
+        });
       }
       if (Array.isArray(p.loans)) state.loans = p.loans;
       if (Array.isArray(p.transactions)) state.transactions = p.transactions;
@@ -679,9 +753,9 @@ function populatePayTargetDropdown() {
   const cardBills = state.cards.map(c =>
     `<option value="card_bill:${c.id}">${escapeHtml(c.name)} — Bill Due (${formatINR(c.outstanding)})</option>`
   ).join('');
-  const cardEmis = state.cards
-    .filter(c => (Number(c.emiOutstanding) || 0) > 0 || (Number(c.emiMonthly) || 0) > 0)
-    .map(c => `<option value="card_emi:${c.id}">${escapeHtml(c.name)} — EMI (${formatINR(c.emiOutstanding)} rem)</option>`)
+  const cardEmis = state.cards.flatMap(c => normalizeEmiPlans(c)
+    .filter(p => (Number(p.principal) || 0) > 0 || planMonthly(p,c) > 0)
+    .map(p => `<option value="card_emi:${c.id}:${p.id}">${escapeHtml(c.name)} ${escapeHtml(p.name||'EMI')} (${formatINR(p.principal)} principal rem)</option>`))
     .join('');
   const loanOpts = state.loans.map(l =>
     `<option value="loan:${l.id}">${escapeHtml(l.provider)} • ${escapeHtml(l.name)} (${formatINR(l.outstanding)} rem)</option>`
@@ -711,7 +785,7 @@ function applyTxToBalances(tx, direction = 1) {
   // 1) Linked target (Bank debit -> Card Bill / Card EMI / Loan paid)
   // Sirf DEBIT par: credit entry par payTarget bank ko galat debit kar deta tha.
   if (!isCredit && tx.payTarget && String(tx.payTarget).includes(':')) {
-    const [kind, id] = String(tx.payTarget).split(':');
+    const [kind, id, planId] = String(tx.payTarget).split(':');
     const srcBank = state.banks.find(b => b.id === tx.accountId);
     if (srcBank) {
       srcBank.balance = round2(srcBank.balance - amt * direction);
@@ -720,18 +794,19 @@ function applyTxToBalances(tx, direction = 1) {
     if (kind === 'card_bill') {
       const card = state.cards.find(c => c.id === id);
       if (card) {
-        card.outstanding = Math.max(0, round2(card.outstanding - amt * direction));
+        if(direction>0){
+          const cut=Math.min(amt,Math.max(0,Number(card.outstanding)||0));
+          card.outstanding=round2((Number(card.outstanding)||0)-cut);
+          const extra=round2(amt-cut);
+          if(extra>0.004) applyEmiPaymentToPlans(card,extra,1,null);
+        }else{
+          card.outstanding=round2((Number(card.outstanding)||0)+amt);
+        }
         changed = true;
       }
     } else if (kind === 'card_emi') {
       const card = state.cards.find(c => c.id === id);
-      if (card) {
-        card.emiOutstanding = Math.max(0, round2((Number(card.emiOutstanding) || 0) - amt * direction));
-        if ((Number(card.emiTotalMonths) || 0) > 0 || (Number(card.emiRemMonths) || 0) > 0) {
-          card.emiRemMonths = Math.max(0, (Number(card.emiRemMonths) || 0) - direction);
-        }
-        changed = true;
-      }
+      if (card) { applyEmiPaymentToPlans(card,amt,direction,planId||null); changed = true; }
     } else if (kind === 'loan') {
       const loan = state.loans.find(l => l.id === id);
       if (loan) {
@@ -1011,7 +1086,7 @@ function renderUpcomingEmiDetail(emis) {
     ? `<button type="button" data-pay-emi-target="${escapeHtml(payTargetVal)}" data-pay-emi-amt="${round2(e.remainingThisMonth != null ? e.remainingThisMonth : (e.totalHit || e.amount))}" data-pay-emi-name="${escapeHtml(e.name)}" class="text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 rounded-lg">Pay EMI</button>`
     : '';
   const editBtn = markBtn + payBtn + (e.source === 'card'
-    ? ` <button type="button" data-quick-edit-card="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Card EMI</button>`
+    ? ` <button type="button" data-quick-edit-card="${escapeHtml(e.cardId||e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Card EMI</button>`
     : (e.source === 'loan'
       ? ` <button type="button" data-emi-edit-loan="${escapeHtml(e.id)}" class="text-[11px] font-semibold text-indigo-600 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-1 rounded-lg">Edit Loan</button>`
       : ` <button type="button" data-emi-goto-loans="1" class="text-[11px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 px-2.5 py-1 rounded-lg">Manage Slice</button>`));
@@ -1708,10 +1783,10 @@ function renderAccounts() {
         </div>
         ${hasEmi ? `
           <div class="bg-violet-50 border border-violet-100 rounded-xl px-2.5 py-2 text-[11px] text-violet-900 space-y-0.5">
-            <div class="flex justify-between"><span>EMI Remaining:</span><strong>${formatINR(c.emiOutstanding)}</strong></div>
-            <div class="flex justify-between"><span>Base EMI/mo:</span><strong>${formatINR(c.emiMonthly)}</strong></div>
-            <div class="flex justify-between"><span>Est. GST (18%):</span><strong>~${formatINRDec(emiGstEst)}</strong></div>
-            <div class="flex justify-between"><span>Tenure:</span><strong>${c.emiRemMonths || 0} / ${c.emiTotalMonths || 0} mo left</strong></div>
+            ${normalizeEmiPlans(c).map(p=>`<div class="flex justify-between"><span>${escapeHtml(p.name||'EMI')}: principal ${formatINR(p.principal)} • ${p.remMonths||0} mo left</span><strong>${formatINR(planMonthly(p,c))}/mo</strong></div>`).join('')}
+            <div class="flex justify-between"><span>EMI Principal Total:</span><strong>${formatINR(c.emiOutstanding)}</strong></div>
+            <div class="flex justify-between"><span>Remaining Balance (interest+GST):</span><strong>${formatINR(cardEmiRemainingPayable(c))}</strong></div>
+            <div class="flex justify-between"><span>Monthly EMI Total:</span><strong>${formatINR(c.emiMonthly)}</strong></div>
           </div>` : ''}
         ${billingHtml(c)}
         <div>
@@ -1961,11 +2036,16 @@ async function syncFromGoogleSheet(showMsg = false) {
     const normData = normalizeStateData(data);
     if (normData.banks) state.banks = normData.banks;
     if (normData.cards) {
-      state.cards = normData.cards.map(c => ({
-        ...c,
-        emiRateAnnual: c.emiRateAnnual != null && c.emiRateAnnual !== '' ? Number(c.emiRateAnnual) : getCardRule(c.id).emiRateAnnual,
-        statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0
-      }));
+      const localPlans={}; state.cards.forEach(c=>{if(Array.isArray(c.emiPlans)&&c.emiPlans.length)localPlans[c.id]=c.emiPlans;});
+      state.cards = normData.cards.map(c => {
+        const card={...c,
+          emiRateAnnual: c.emiRateAnnual != null && c.emiRateAnnual !== '' ? Number(c.emiRateAnnual) : getCardRule(c.id).emiRateAnnual,
+          statementDay: Number(c.statementDay) || (DEFAULT_CARDS.find(d=>d.id===c.id)||{}).statementDay || 0};
+        if(card.id==='onecard' && card.statementDay===30) card.statementDay=22;
+        if((!Array.isArray(card.emiPlans)||!card.emiPlans.length)&&localPlans[card.id]) card.emiPlans=localPlans[card.id];
+        normalizeEmiPlans(card);
+        return card;
+      });
     }
     if (normData.loans) state.loans = normData.loans;
     if (Number(data.sliceLimit) > 0) state.sliceLimit = Number(data.sliceLimit);
@@ -3585,12 +3665,60 @@ function switchTab(tabId) {
   window.lucide?.createIcons();
 }
 
+
+function emiPlanRowHtml(p,i,cardRate){
+  const f=(cls,label,val,ph,step)=>`<div><label class="block text-[11px] font-semibold text-violet-800 mb-1">${label}</label><input data-plan-field="${cls}" type="number" inputmode="decimal" step="${step||'0.01'}" min="0" value="${val||''}" placeholder="${ph}" class="w-full px-2.5 py-1.5 text-sm bg-white border border-violet-200 rounded-lg" /></div>`;
+  return `<div class="bg-white/70 border border-violet-200 rounded-xl p-2.5 space-y-2" data-plan-row data-plan-id="${escapeHtml(p.id||('plan'+(i+1)))}">
+    <div class="flex items-center gap-2">
+      <input data-plan-field="name" type="text" value="${escapeHtml(p.name||('EMI '+(i+1)))}" class="flex-1 min-w-0 px-2.5 py-1.5 text-sm font-semibold bg-white border border-violet-200 rounded-lg" />
+      <button type="button" data-remove-plan class="text-[11px] font-bold text-rose-600 bg-rose-50 px-2 py-1.5 rounded-lg shrink-0">Remove</button>
+    </div>
+    <div class="grid grid-cols-2 gap-2.5">
+      ${f('principal','Outstanding Principal (₹)',p.principal,'sirf ye dalo')}
+      ${f('remMonths','Months Remaining',p.remMonths,'e.g. 5','1')}
+      ${f('monthlyEmi','Monthly EMI (₹) — khaali = auto',p.monthlyEmi,'auto calculate')}
+      ${f('rateAnnual','Interest (% p.a.)',p.rateAnnual||cardRate,'16','0.1')}
+      ${f('totalMonths','Total Period (Months)',p.totalMonths,'e.g. 12','1')}
+    </div>
+    <p data-plan-calc class="text-[11px] font-medium text-violet-900 bg-violet-50 rounded-lg px-2.5 py-1.5"></p>
+  </div>`;
+}
+function collectEmiPlans(){
+  const wrap=document.getElementById('eaEmiPlans'); if(!wrap) return [];
+  return [...wrap.querySelectorAll('[data-plan-row]')].map((row,i)=>{
+    const g=f=>row.querySelector(`[data-plan-field="${f}"]`);
+    return {id:row.dataset.planId||('plan'+(i+1)),name:(g('name').value||'').trim()||('EMI '+(i+1)),
+      principal:Math.max(0,parseFloat(g('principal').value)||0),
+      monthlyEmi:Math.max(0,parseFloat(g('monthlyEmi').value)||0),
+      remMonths:Math.max(0,parseInt(g('remMonths').value,10)||0),
+      totalMonths:Math.max(0,parseInt(g('totalMonths').value,10)||0),
+      rateAnnual:parseFloat(g('rateAnnual').value)||0};
+  });
+}
+function renderEmiPlanRows(plans,cardRate){
+  const wrap=document.getElementById('eaEmiPlans'); if(!wrap) return;
+  const list=(plans&&plans.length)?plans:[{id:'plan1',name:'EMI 1',principal:0,monthlyEmi:0,remMonths:0,totalMonths:0,rateAnnual:cardRate}];
+  wrap.innerHTML=list.map((p,i)=>emiPlanRowHtml(p,i,cardRate)).join('');
+  updateAvailPreview();
+}
+
 function updateAvailPreview() {
   const id = document.getElementById('eaId').value;
   const lim = parseFloat(document.getElementById('eaLimit').value) || 0;
   const out = parseFloat(document.getElementById('eaOutstanding').value) || 0;
-  const emi = parseFloat(document.getElementById('eaEmiOut').value) || 0;
+  const plans = collectEmiPlans().filter(p=>p.principal>0||p.monthlyEmi>0);
+  const emi = plans.reduce((s,p)=>s+p.principal,0);
   const emiRate = parseFloat(document.getElementById('eaEmiRate').value) || getCardRule(id).emiRateAnnual;
+  const fakeCard={emiRateAnnual:emiRate};
+  document.querySelectorAll('#eaEmiPlans [data-plan-row]').forEach((row,i)=>{
+    const all=collectEmiPlans(); const p=all[i]; const el=row.querySelector('[data-plan-calc]');
+    if(!el||!p) return;
+    if(p.principal>0&&p.remMonths>0){
+      const mo=planMonthly(p,fakeCard), rem=planRemainingPayable(p,fakeCard);
+      const moInt=p.principal*((p.rateAnnual||emiRate)/12/100);
+      el.textContent=`Monthly EMI: ${formatINRDec(mo)}${p.monthlyEmi>0?' (bank wali)':' (auto)'} • Remaining Balance: ${formatINRDec(rem)} • Interest/mo ~${formatINRDec(moInt)} + GST ${formatINRDec(moInt*0.18)}`;
+    }else el.textContent='Principal + months dalo, baaki app calculate karega.';
+  });
 
   if (AXIS_SHARED_IDS.includes(id)) {
     const sharedUsed = getAxisSharedUsed(id, out + emi);
@@ -3602,9 +3730,9 @@ function updateAvailPreview() {
   const gstEl = document.getElementById('eaGstPreview');
   if (gstEl) {
     if (emi > 0) {
-      const moInt = emi * (emiRate / 12 / 100);
-      const gst = moInt * 0.18;
-      gstEl.textContent = `Est. Monthly Interest: ${formatINRDec(moInt)} • GST 18%: ${formatINRDec(gst)} (CGST ${formatINRDec(gst / 2)} + SGST ${formatINRDec(gst / 2)})`;
+      const moTotal=plans.reduce((s,p)=>s+planMonthly(p,fakeCard),0);
+      const remTotal=plans.reduce((s,p)=>s+planRemainingPayable(p,fakeCard),0);
+      gstEl.textContent = `${plans.length} EMI plan • Principal total: ${formatINRDec(emi)} • Monthly EMI total: ${formatINRDec(moTotal)} • Remaining Balance total: ${formatINRDec(remTotal)}`;
     } else {
       gstEl.textContent = 'EMI GST (18% = 9% CGST + 9% SGST) sirf interest component par lagti hai.';
     }
@@ -3742,6 +3870,31 @@ document.addEventListener('DOMContentLoaded', () => {
     renderHistory();
   });
 
+  document.addEventListener('click', e => {
+    const payCardBtn = e.target.closest('[data-pay-card]');
+    if (payCardBtn && !e.target.closest('#tab-overview')) {
+      const kindLabel={total:'Total Outstanding',current:'Current Due',minimum:'Minimum Due'}[payCardBtn.dataset.payKind]||'Bill';
+      populatePayTargetDropdown();
+      document.getElementById('mType').value = 'debit';
+      document.getElementById('mAmount').value = payCardBtn.dataset.payAmt || '';
+      document.getElementById('mMerchant').value = `Bill Paid — ${payCardBtn.dataset.payName || ''} (${kindLabel})`.trim();
+      document.getElementById('mCategory').value = 'EMI & Loan';
+      document.getElementById('mDate').value = localDateStr();
+      if (state.banks.length) document.getElementById('mAccount').value = state.banks[0].id;
+      document.getElementById('mPayTarget').value = 'card_bill:' + payCardBtn.dataset.payCard;
+      togglePayTargetVisibility();
+      addModal.classList.remove('hidden'); addModal.classList.add('flex');
+      showToast(kindLabel + ' ki entry taiyaar hai — bank chun kar Save karo, outstanding utna ghat jayega.');
+      return;
+    }
+    const unmarkBtn = e.target.closest('[data-unmark-paid]');
+    if (unmarkBtn && !e.target.closest('#tab-overview')) {
+      delete state.paidMarks[unmarkBtn.dataset.unmarkPaid];
+      saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
+      showToast('Paid mark hata diya.');
+    }
+  });
+
   document.getElementById('tab-overview').addEventListener('click', e => {
     if (e.target.closest('#closeKpiBreakdownBtn')) {
       state.activeKpi = null;
@@ -3813,6 +3966,22 @@ document.addEventListener('DOMContentLoaded', () => {
       document.getElementById('mPayTarget').value = payEmiBtn.dataset.payEmiTarget;
       togglePayTargetVisibility();
       addModal.classList.remove('hidden'); addModal.classList.add('flex');
+      return;
+    }
+    const payCardBtn = e.target.closest('[data-pay-card]');
+    if (payCardBtn) {
+      const kindLabel={total:'Total Outstanding',current:'Current Due',minimum:'Minimum Due'}[payCardBtn.dataset.payKind]||'Bill';
+      populatePayTargetDropdown();
+      document.getElementById('mType').value = 'debit';
+      document.getElementById('mAmount').value = payCardBtn.dataset.payAmt || '';
+      document.getElementById('mMerchant').value = `Bill Paid — ${payCardBtn.dataset.payName || ''} (${kindLabel})`.trim();
+      document.getElementById('mCategory').value = 'EMI & Loan';
+      document.getElementById('mDate').value = localDateStr();
+      if (state.banks.length) document.getElementById('mAccount').value = state.banks[0].id;
+      document.getElementById('mPayTarget').value = 'card_bill:' + payCardBtn.dataset.payCard;
+      togglePayTargetVisibility();
+      addModal.classList.remove('hidden'); addModal.classList.add('flex');
+      showToast(kindLabel + ' ki entry taiyaar hai — bank chun kar Save karo, outstanding utna ghat jayega.');
       return;
     }
     if (e.target.closest('[data-emi-goto-loans]')) {
@@ -3954,11 +4123,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('eaDueDate').value = card.dueDate || '';
     document.getElementById('eaStatementDay').value = card.statementDay || '';
     document.getElementById('eaEmiRate').value = card.emiRateAnnual || getCardRule(card.id).emiRateAnnual;
-    document.getElementById('eaEmiOut').value = card.emiOutstanding || 0;
-    document.getElementById('eaEmiMonthly').value = card.emiMonthly || 0;
-    document.getElementById('eaEmiTotalMonths').value = card.emiTotalMonths || 0;
-    document.getElementById('eaEmiRemMonths').value = card.emiRemMonths || 0;
-    updateAvailPreview();
+    renderEmiPlanRows(normalizeEmiPlans(card), card.emiRateAnnual || getCardRule(card.id).emiRateAnnual);
     document.getElementById('eaNameWrap').classList.add('hidden');
     document.getElementById('eaBankWrap').classList.add('hidden');
     document.getElementById('eaCardWrap').classList.remove('hidden');
@@ -3986,7 +4151,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('eaId').value = ''; document.getElementById('eaGroup').value = 'card';
     document.getElementById('editAccTitle').textContent = 'Add New Credit Card';
     ['eaName', 'eaDueDate', 'eaStatementDay'].forEach(id => document.getElementById(id).value = '');
-    ['eaLimit', 'eaOutstanding', 'eaEmiOut', 'eaEmiMonthly', 'eaEmiTotalMonths', 'eaEmiRemMonths'].forEach(id => document.getElementById(id).value = 0);
+    ['eaLimit', 'eaOutstanding'].forEach(id => document.getElementById(id).value = 0); renderEmiPlanRows([],16);
     document.getElementById('eaEmiRate').value = 16;
     document.getElementById('eaNameWrap').classList.remove('hidden');
     document.getElementById('eaBankWrap').classList.add('hidden');
@@ -3995,7 +4160,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('histSearch').addEventListener('input', e => { state.histSearch = e.target.value.trim(); renderHistory(); });
   document.getElementById('histType').addEventListener('change', e => { state.histType = e.target.value; renderHistory(); });
-  ['eaLimit', 'eaOutstanding', 'eaEmiOut', 'eaEmiRate'].forEach(id => document.getElementById(id).addEventListener('input', updateAvailPreview));
+  ['eaLimit', 'eaOutstanding', 'eaEmiRate'].forEach(id => document.getElementById(id).addEventListener('input', updateAvailPreview));
+  document.getElementById('eaEmiPlans').addEventListener('input', updateAvailPreview);
+  document.getElementById('eaEmiPlans').addEventListener('click', e=>{
+    const rm=e.target.closest('[data-remove-plan]'); if(!rm) return;
+    rm.closest('[data-plan-row]').remove(); updateAvailPreview();
+  });
+  document.getElementById('eaAddPlanBtn').addEventListener('click', ()=>{
+    const plans=collectEmiPlans();
+    plans.push({id:'plan'+Date.now(),name:'EMI '+(plans.length+1),principal:0,monthlyEmi:0,remMonths:0,totalMonths:0,rateAnnual:parseFloat(document.getElementById('eaEmiRate').value)||16});
+    renderEmiPlanRows(plans, parseFloat(document.getElementById('eaEmiRate').value)||16);
+  });
   document.getElementById('closeEditAccBtn').addEventListener('click', () => {
     const m = document.getElementById('editAccountModal'); m.classList.add('hidden'); m.classList.remove('flex');
   });
@@ -4044,10 +4219,10 @@ document.addEventListener('DOMContentLoaded', () => {
         c.dueDate = document.getElementById('eaDueDate').value.trim();
         c.statementDay = Math.min(31, Math.max(0, parseInt(document.getElementById('eaStatementDay').value,10)||0));
         c.emiRateAnnual = parseFloat(document.getElementById('eaEmiRate').value) || getCardRule(c.id).emiRateAnnual;
-        c.emiOutstanding = parseFloat(document.getElementById('eaEmiOut').value) || 0;
-        c.emiMonthly = parseFloat(document.getElementById('eaEmiMonthly').value) || 0;
-        c.emiTotalMonths = parseInt(document.getElementById('eaEmiTotalMonths').value, 10) || 0;
-        c.emiRemMonths = parseInt(document.getElementById('eaEmiRemMonths').value, 10) || 0;
+        c.emiPlans = collectEmiPlans().filter(p=>p.principal>0||p.monthlyEmi>0)
+          .map(p=>({...p,rateAnnual:p.rateAnnual||c.emiRateAnnual,totalMonths:p.totalMonths||p.remMonths}));
+        if(c.emiPlans.length) syncCardEmiAggregates(c);
+        else { c.emiOutstanding=0; c.emiMonthly=0; c.emiTotalMonths=0; c.emiRemMonths=0; }
       }
     }
     saveState(); renderAccounts(); renderOverview(); renderLoans(); populateDropdowns();
