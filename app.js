@@ -2525,6 +2525,18 @@ function renderCarLoan() {
         <p class="text-[10px] text-rose-50 mt-0.5">${leftCount} EMI baki • ${hasSync ? 'sync data se' : 'summary estimate'}</p>
       </div>
     </div>
+    ${hasSync && !closed ? `<div class="bg-white rounded-2xl p-4 sm:p-5 card-shadow space-y-3">
+      <h3 class="text-sm font-bold text-slate-900">EMI Entry Karo</h3>
+      <p class="text-[11px] text-slate-600">Agli EMI: <strong>${escapeHtml((c.next && c.next.installment) || '')}</strong> • EMI Date ${escapeHtml((c.next && c.next.emiDate) || '-')} • Entry Google Sheet ke Car Loan tab me feed hogi</p>
+      <div class="grid grid-cols-2 gap-2">
+        <label class="text-[11px] font-semibold text-slate-700">Pay Date<input id="clPayDate" type="date" class="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-semibold"></label>
+        <label class="text-[11px] font-semibold text-slate-700">Amount (₹)<input id="clAmount" type="number" min="1" value="${emiAmount}" class="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-semibold"></label>
+        <label class="text-[11px] font-semibold text-slate-700">Pay By<select id="clPayBy" class="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-semibold">${['Papa','Pardeep','Deepak'].map(n=>`<option>${n}</option>`).join('')}</select></label>
+        <label class="text-[11px] font-semibold text-slate-700">Settlement (farak ho to)<select id="clSettle" class="mt-1 w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-semibold"><option value="">— koi nahi —</option>${['Papa','Pardeep','Deepak'].map(n=>`<option>${n}</option>`).join('')}</select></label>
+      </div>
+      <button id="clEntryBtn" class="w-full bg-blue-600 text-white font-bold text-sm rounded-xl py-2.5">Sheet Me Entry Bhejo</button>
+      <p class="text-[10px] text-slate-500">Ek EMI ki entry ek hi baar jayegi — pehle se bhari EMI par warning aayegi.</p>
+    </div>` : ''}
     ${monthHtml}
     <div class="grid grid-cols-3 gap-3" style="grid-template-columns:repeat(${Math.max(1, Math.min(3, payerNames.length))},minmax(0,1fr))">
       ${payerNames.map(n => `<div class="bg-white rounded-2xl p-4 card-shadow text-center"><p class="text-[11px] font-semibold text-slate-600">${n}</p><p class="text-lg font-extrabold text-slate-900 mt-1">${formatINR(payers[n] || 0)}</p><p class="text-[10px] text-slate-500">total diya${hasSync ? '' : ' (summary)'}</p></div>`).join('')}
@@ -2541,6 +2553,26 @@ function renderCarLoan() {
   if (monthSel) monthSel.addEventListener('change', e => { state.carLoanMonth = e.target.value; renderCarLoan(); });
   const settledSel = document.getElementById('carSettledBySelect');
   if (settledSel) settledSel.addEventListener('change', e => { state.carLoanSettledBy = e.target.value; saveState(); renderCarLoan(); });
+  const clBtn = document.getElementById('clEntryBtn');
+  if (clBtn) clBtn.addEventListener('click', async () => {
+    const next = c.next;
+    if (!next) { showToast('Agli EMI nahi mili — pehle Sync karo.'); return; }
+    if (parseAmount(next.payAmount) > 0 || String(next.payDate || '').trim()) { showToast('Ye EMI pehle se bhari hai — duplicate entry nahi jayegi.'); return; }
+    const payDate = document.getElementById('clPayDate').value;
+    const amount = parseAmount(document.getElementById('clAmount').value);
+    const payBy = document.getElementById('clPayBy').value;
+    const settleBy = document.getElementById('clSettle').value;
+    if (!payDate || !(amount > 0)) { showToast('Pay Date aur Amount bharo.'); return; }
+    if (Math.abs(amount - emiAmount) > 0.5 && !settleBy) { showToast('Amount EMI se alag hai — Settlement naam chuno.'); return; }
+    clBtn.disabled = true; clBtn.textContent = 'Sheet me bhej raha hai...';
+    try {
+      await fetch(getSheetApiUrl(), { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ key: getApiKey(), action: 'carLoanEntry', installment: next.installment || '', emiDate: next.emiDate || '', payDate, amount, payBy, settleBy }) });
+      showToast('Entry Sheet ko bhej di — Sync karke confirm kar lo.');
+      setTimeout(() => syncFromGoogleSheet(true), 2500);
+    } catch (e) { showToast('Entry nahi gayi — net check karo.'); }
+    clBtn.disabled = false; clBtn.textContent = 'Sheet Me Entry Bhejo';
+  });
   window.lucide?.createIcons();
 }
 
