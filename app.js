@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-02e'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102e) */
+const APP_VERSION = '2027-01-02f'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102f) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -262,32 +262,63 @@ function calcMadAndInterest(cardId, totalBillDue, emiIncluded = 0, paidAmount = 
 }
 
 
-/* ---- Card EMI plans: ek card par kai EMI. Sirf outstanding principal dalna hai,
-   monthly EMI + remaining payable (interest+GST) app calculate karta hai.
-   Aggregates (emiOutstanding/emiMonthly/...) plans se bante hain taaki purana
-   hisaab/sync na toote. Purani single EMI = Plan 1 migrate hoti hai. ---- */
+/* ---- Card EMI plans: ek card par kai EMI. Đeepak sirf Monthly EMI, Total
+   Outstanding, Total Principal, Total Period aur Left Period dalta hai.
+   Interest rate app khud calculate karta hai (EMI formula ulta: principal +
+   monthly EMI + bache months se rate), IGST usi interest par 18%.
+   Aggregates plans se bante hain taaki purana hisaab/sync na toote. ---- */
+/* EMI formula ulta chalao: P, EMI, n se monthly rate (bisection). Rate na nikle
+   (EMI x months principal se kam) to null — galat rate kabhi mat dikhao. */
+function solveEmiRateAnnual(principal, monthlyEmi, months){
+  const P=Number(principal)||0, emi=Number(monthlyEmi)||0, n=parseInt(months,10)||0;
+  if(P<=0||emi<=0||n<=0) return null;
+  if(emi*n < P-0.01) return null; /* kul EMI principal se bhi kam: rate mumkin nahi */
+  if(Math.abs(emi*n-P)<=0.01) return 0;
+  const emiAt=r=>r<=0?P/n:P*r*Math.pow(1+r,n)/(Math.pow(1+r,n)-1);
+  let lo=0, hi=0.01;
+  while(emiAt(hi)<emi && hi<10) hi*=2;
+  if(emiAt(hi)<emi) return null;
+  for(let i=0;i<80;i++){ const mid=(lo+hi)/2; if(emiAt(mid)<emi) lo=mid; else hi=mid; }
+  return Math.round(((lo+hi)/2)*12*100*10000)/10000; /* nominal % p.a. (monthly x 12) */
+}
 function planMonthly(p, card){
   const stored=Number(p&&p.monthlyEmi)||0;
   if(stored>0) return stored;
   const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
+  const totOut=Number(p&&p.totalOutstanding)||0;
+  if(totOut>0&&n>0) return round2(totOut/n);
   if(prin<=0||n<=0) return 0;
   const rate=Number(p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
   return round2(calcEmiSchedule(prin,rate,n).baseEmi);
 }
-/* Har plan ka is cycle ka breakdown: principal hissa + interest + IGST (18% interest par, ek line).
-   Bank statement ka IGST alag ho to plan.igstMonthly override wahi chalega (jaise IDFC 44.82),
-   usse implied interest = IGST/0.18. Khaali ho to principal x rate se auto. */
-function planBreakdown(p,card){
-  const prin=Number(p&&p.principal)||0;
-  const rate=Number(p&&p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
+/* Rate: pehle EMI/principal/months se auto-solve; EMI na ho to purana stored/card
+   rate sirf fallback (monthly auto nikalne ke liye). Solve fail = rateError. */
+function planRateInfo(p,card){
+  const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
   const monthly=planMonthly(p,card);
-  const igstOverride=Number(p&&p.igstMonthly)||0;
-  const autoInterest=round2(prin*(rate/12/100));
-  const interest=igstOverride>0?round2(igstOverride/0.18):autoInterest;
-  const igst=igstOverride>0?round2(igstOverride):round2(autoInterest*0.18);
+  if(prin>0&&monthly>0&&n>0){
+    const solved=solveEmiRateAnnual(prin,monthly,n);
+    if(solved===null) return {rate:null,rateError:true,monthly};
+    return {rate:solved,rateError:false,monthly};
+  }
+  return {rate:Number(p&&p.rateAnnual)||Number(card&&card.emiRateAnnual)||16,rateError:false,monthly};
+}
+/* Har plan ka is cycle ka breakdown: principal hissa + interest + IGST.
+   Interest auto-solved rate se, IGST = interest ka 18% (ek line). */
+function planBreakdown(p,card){
+  const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
+  const info=planRateInfo(p,card), monthly=info.monthly;
+  let interest;
+  if(info.rateError){
+    /* Rate mumkin nahi: interest ka andaza kul farak/months, warning ke saath */
+    interest=n>0?round2(Math.max(0,(monthly*n-prin)/n)):0;
+  }else{
+    interest=round2(prin*((info.rate||0)/12/100));
+  }
+  const igst=round2(interest*0.18);
   const principalPart=round2(Math.max(0,monthly-interest));
-  return {monthly,interest,autoInterest,igst,igstOverride:igstOverride>0,principalPart,
-    totalHit:round2(monthly+igst),rate};
+  return {monthly,interest,igst,igstOverride:false,principalPart,
+    totalHit:round2(monthly+igst),rate:info.rate,rateError:info.rateError};
 }
 /* Card ke saare plans ka is billing cycle ka EMI hissa (installment + IGST) */
 function cardEmiCycle(card){
@@ -303,11 +334,12 @@ function cardEmiCycle(card){
 function planRemainingPayable(p,card){
   const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
   if(prin<=0) return 0;
-  const rate=Number(p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
   if(n<=0) return round2(prin);
-  const sch=calcEmiSchedule(prin,rate,n);
-  const mo=planMonthly(p,card);
-  /* Bank EMI stored ho to wahi sach hai: bacha payable = EMI x months + GST(interest par) */
+  const info=planRateInfo(p,card);
+  const mo=info.monthly;
+  if(info.rateError) return round2(Math.max(prin,mo*n));
+  const sch=calcEmiSchedule(prin,info.rate||0,n);
+  /* Bacha payable = EMI x months + aane wale interest par IGST */
   return round2(Math.max(prin, mo*n) + sch.totalGst);
 }
 function normalizeEmiPlans(card){
@@ -315,12 +347,15 @@ function normalizeEmiPlans(card){
   let plans=Array.isArray(card.emiPlans)?card.emiPlans.filter(p=>p&&typeof p==='object'):[];
   plans=plans.map((p,i)=>({id:String(p.id||('plan'+(i+1))),name:String(p.name||('EMI '+(i+1))),
     principal:Math.max(0,parseAmount(p.principal)),monthlyEmi:Math.max(0,parseAmount(p.monthlyEmi)),igstMonthly:Math.max(0,parseAmount(p.igstMonthly)),
+    totalOutstanding:Math.max(0,parseAmount(p.totalOutstanding)),
     totalMonths:Math.max(0,parseInt(p.totalMonths,10)||0),remMonths:Math.max(0,parseInt(p.remMonths,10)||0),
     rateAnnual:Number(p.rateAnnual)||Number(card.emiRateAnnual)||16}));
+  plans.forEach(p=>{ const info=planRateInfo(p,card); if(info.rate!==null) p.rateAnnual=info.rate; });
   if(!plans.length && ((Number(card.emiOutstanding)||0)>0||(Number(card.emiMonthly)||0)>0)){
     plans=[{id:'plan1',name:'EMI 1',principal:Math.max(0,Number(card.emiOutstanding)||0),
-      monthlyEmi:Math.max(0,Number(card.emiMonthly)||0),totalMonths:Number(card.emiTotalMonths)||0,
+      monthlyEmi:Math.max(0,Number(card.emiMonthly)||0),totalOutstanding:0,totalMonths:Number(card.emiTotalMonths)||0,
       remMonths:Number(card.emiRemMonths)||0,rateAnnual:Number(card.emiRateAnnual)||16}];
+    const info=planRateInfo(plans[0],card); if(info.rate!==null) plans[0].rateAnnual=info.rate;
   }
   card.emiPlans=plans;
   syncCardEmiAggregates(card);
@@ -350,10 +385,10 @@ function applyEmiPaymentToPlans(card,amt,direction,planId){
     if(left<=0.004) break;
     if(direction>0){
       const cut=Math.min(left,Number(p.principal)||0);
-      p.principal=round2(p.principal-cut); left=round2(left-cut);
+      p.principal=round2(p.principal-cut); if(Number(p.totalOutstanding)>0) p.totalOutstanding=Math.max(0,round2(p.totalOutstanding-cut)); left=round2(left-cut);
       if(p.remMonths>0) p.remMonths=Math.max(0,p.remMonths-1);
     }else{
-      p.principal=round2((Number(p.principal)||0)+left); left=0;
+      p.principal=round2((Number(p.principal)||0)+left); if(Number(p.totalOutstanding)>0) p.totalOutstanding=round2(p.totalOutstanding+left); left=0;
       p.remMonths=(parseInt(p.remMonths,10)||0)+1;
     }
   }
@@ -452,8 +487,8 @@ function billingHtml(c){
   /* Minimum Due: EMI installment+IGST pura + retail billed ka MAD% (bank rule) */
   const minDue=totalDue>0?round2(Math.min(totalDue, emiCycle.totalHit + (b.billedDue>0?calcMadAndInterest(c.id,b.billedDue,0).mad:0))):0;
   const payBtn=(kind,label,amt,cls)=>amt>0.004?`<button type="button" data-pay-card="${escapeHtml(c.id)}" data-pay-kind="${kind}" data-pay-amt="${round2(amt)}" data-pay-name="${escapeHtml(c.name)}" class="text-[10px] font-bold text-white ${cls} px-2 py-1.5 rounded-lg flex-1">${label}<br>${formatINR(amt)}</button>`:'';
-  const emiRows=emiCycle.parts.map(x=>`<div class="flex justify-between text-slate-600"><span>${escapeHtml(x.plan.name||'EMI')} installment (principal ${formatINR(x.principalPart)} + interest ${formatINR(x.interest)})</span><strong class="text-slate-800">${formatINR(x.monthly)}</strong></div>
-    <div class="flex justify-between text-slate-600"><span>${escapeHtml(x.plan.name||'EMI')} IGST 18%${x.igstOverride?' (bank statement wala)':' (interest par)'}</span><strong class="text-slate-800">${formatINR(x.igst)}</strong></div>`).join('');
+  const emiRows=emiCycle.parts.map(x=>`<div class="flex justify-between text-slate-600"><span>${escapeHtml(x.plan.name||'EMI')} installment (principal ${formatINR(x.principalPart)} + interest ${formatINR(x.interest)}${x.rateError?' ⚠ rate check karo: EMI x months principal se kam':` @ ${Number(x.rate).toFixed(2)}% p.a. auto`})</span><strong class="text-slate-800">${formatINR(x.monthly)}</strong></div>
+    <div class="flex justify-between text-slate-600"><span>${escapeHtml(x.plan.name||'EMI')} IGST 18% (interest par)</span><strong class="text-slate-800">${formatINR(x.igst)}</strong></div>`).join('');
   return `<div class="bg-indigo-50/70 border border-indigo-100 rounded-xl px-2.5 py-2 text-[11px] space-y-1">
     <div class="flex justify-between"><span class="text-indigo-900 font-semibold">\u{1F9FE} Current Outstanding / Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
     ${emiRows}
@@ -548,8 +583,7 @@ function getUpcomingEmis() {
   state.cards.forEach(c => {
     const plans=normalizeEmiPlans(c).filter(p=>(Number(p.principal)||0)>0||planMonthly(p,c)>0);
     plans.forEach(p=>{
-      const rate=Number(p.rateAnnual)||Number(c.emiRateAnnual)||getCardRule(c.id).emiRateAnnual;
-      const bd=planBreakdown(p,c);
+      const bd=planBreakdown(p,c); const rate=bd.rate||0;
       const mo=bd.monthly;
       const monthlyInterestEst=bd.interest;
       const gstEst=bd.igst;
@@ -561,7 +595,7 @@ function getUpcomingEmis() {
         remainingPrincipal:Number(p.principal)||0,
         remainingPayable:planRemainingPayable(p,c),
         totalMonths:Number(p.totalMonths)||0, remMonths:Number(p.remMonths)||0,
-        monthlyInterestEst, principalPart:bd.principalPart, igstOverride:bd.igstOverride, rateAnnual:rate,
+        monthlyInterestEst, principalPart:bd.principalPart, igstOverride:false, rateAnnual:rate, rateError:bd.rateError,
         targets:[`card_emi:${c.id}:${p.id}`], issuer:issuerOfCard(c.id), source:'card'
       });
     });
@@ -596,7 +630,7 @@ function normalizeStateData(p) {
   const clean = (arr, fields) => Array.isArray(arr) ? arr.filter(x => x && typeof x === 'object').map(x => numFields({ ...x }, fields)) : undefined;
   return {
     banks: clean(p.banks, ['balance']),
-    cards: (clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths'])||[]).map(c=>{if(Array.isArray(c.emiPlans))c.emiPlans=c.emiPlans.filter(x=>x&&typeof x==='object').map(x=>({...x,principal:parseAmount(x.principal),monthlyEmi:parseAmount(x.monthlyEmi),igstMonthly:parseAmount(x.igstMonthly)}));return c;}),
+    cards: (clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths'])||[]).map(c=>{if(Array.isArray(c.emiPlans))c.emiPlans=c.emiPlans.filter(x=>x&&typeof x==='object').map(x=>({...x,principal:parseAmount(x.principal),monthlyEmi:parseAmount(x.monthlyEmi),igstMonthly:parseAmount(x.igstMonthly),totalOutstanding:parseAmount(x.totalOutstanding)}));return c;}),
     loans: clean(p.loans, ['outstanding','emi','totalMonths','remMonths','totalPaid']),
     transactions: Array.isArray(p.transactions) ? p.transactions.filter(t => t && typeof t === 'object').map(t => ({ ...t, type: normTxType(t.type), amount: Math.abs(parseAmount(t.amount)) })) : undefined,
     paidMarks: (p.paidMarks && typeof p.paidMarks === 'object' && !Array.isArray(p.paidMarks)) ? p.paidMarks : undefined,
@@ -1139,7 +1173,7 @@ function renderUpcomingEmiDetail(emis) {
             ${isToday ? '<span class="emi-due-dot"></span>' : ''}
             ${escapeHtml(e.name)} — EMI Breakdown
           </p>
-          <p class="text-[10px] text-slate-500 mt-0.5">Due: <strong class="${isToday ? 'text-rose-700' : 'text-slate-700'}">${escapeHtml(e.dueDate)}${e.dueInfo ? (isToday ? ' (TODAY)' : ` (in ${e.dueInfo.diffDays} days)`) : ''}</strong>${e.rateAnnual > 0 ? ` • Rate: ${e.rateAnnual}% p.a.` : ''}</p>
+          <p class="text-[10px] text-slate-500 mt-0.5">Due: <strong class="${isToday ? 'text-rose-700' : 'text-slate-700'}">${escapeHtml(e.dueDate)}${e.dueInfo ? (isToday ? ' (TODAY)' : ` (in ${e.dueInfo.diffDays} days)`) : ''}</strong>${e.rateAnnual > 0 ? ` • Rate: ${Number(e.rateAnnual).toFixed(2)}% p.a.` : ''}</p>
         </div>
         <div class="flex items-center gap-2">
           ${editBtn}
@@ -3715,12 +3749,12 @@ function emiPlanRowHtml(p,i,cardRate){
       <button type="button" data-remove-plan class="text-[11px] font-bold text-rose-600 bg-rose-50 px-2 py-1.5 rounded-lg shrink-0">Remove</button>
     </div>
     <div class="grid grid-cols-2 gap-2.5">
-      ${f('principal','Outstanding Principal (₹)',p.principal,'sirf ye dalo')}
-      ${f('remMonths','Months Remaining',p.remMonths,'e.g. 5','1')}
-      ${f('monthlyEmi','Monthly EMI (₹) — khaali = auto',p.monthlyEmi,'auto calculate')}
-      ${f('rateAnnual','Interest (% p.a.)',p.rateAnnual||cardRate,'16','0.1')}
+      ${f('monthlyEmi','Monthly EMI (₹)',p.monthlyEmi,'e.g. 1897')}
+      ${f('totalOutstanding','Total Outstanding (₹)',p.totalOutstanding,'EMI x bache months')}
+      ${f('principal','Total Principal (₹)',p.principal,'baki principal')}
       ${f('totalMonths','Total Period (Months)',p.totalMonths,'e.g. 12','1')}
-      ${f('igstMonthly','Bank IGST (₹/mo) — khaali = auto',p.igstMonthly,'statement wala, e.g. 44.82')}
+      ${f('remMonths','Left Period (Months)',p.remMonths,'e.g. 5','1')}
+      <div><label class="block text-[11px] font-semibold text-violet-800 mb-1">Interest (% p.a.) — auto</label><input data-plan-field="rateAnnual" type="text" readonly value="${p.rateAnnual||''}" placeholder="app calculate karega" class="w-full px-2.5 py-1.5 text-sm bg-violet-50 border border-violet-200 rounded-lg text-violet-900 font-semibold" /></div>
     </div>
     <p data-plan-calc class="text-[11px] font-medium text-violet-900 bg-violet-50 rounded-lg px-2.5 py-1.5"></p>
   </div>`;
@@ -3732,7 +3766,8 @@ function collectEmiPlans(){
     return {id:row.dataset.planId||('plan'+(i+1)),name:(g('name').value||'').trim()||('EMI '+(i+1)),
       principal:Math.max(0,parseFloat(g('principal').value)||0),
       monthlyEmi:Math.max(0,parseFloat(g('monthlyEmi').value)||0),
-      igstMonthly:Math.max(0,parseFloat(g('igstMonthly').value)||0),
+      totalOutstanding:Math.max(0,parseFloat(g('totalOutstanding').value)||0),
+      igstMonthly:0,
       remMonths:Math.max(0,parseInt(g('remMonths').value,10)||0),
       totalMonths:Math.max(0,parseInt(g('totalMonths').value,10)||0),
       rateAnnual:parseFloat(g('rateAnnual').value)||0};
@@ -3756,12 +3791,20 @@ function updateAvailPreview() {
   document.querySelectorAll('#eaEmiPlans [data-plan-row]').forEach((row,i)=>{
     const all=collectEmiPlans(); const p=all[i]; const el=row.querySelector('[data-plan-calc]');
     if(!el||!p) return;
-    if(p.principal>0&&p.remMonths>0){
+    const rateInput=row.querySelector('[data-plan-field="rateAnnual"]');
+    if(p.principal>0&&p.remMonths>0&&(p.monthlyEmi>0||p.totalOutstanding>0)){
       const bd=planBreakdown(p,fakeCard), rem=planRemainingPayable(p,fakeCard);
-      el.textContent=`Monthly: principal ${formatINRDec(bd.principalPart)} + interest ${formatINRDec(bd.interest)} = EMI ${formatINRDec(bd.monthly)}${p.monthlyEmi>0?' (bank wali)':' (auto)'} + IGST ${formatINRDec(bd.igst)}${bd.igstOverride?' (bank wala)':''} = Total ${formatINRDec(bd.totalHit)} • Remaining Balance: ${formatINRDec(rem)}`;
-    }else el.textContent='Principal + months dalo, baaki app calculate karega.';
+      if(rateInput) rateInput.value=bd.rateError?'⚠ rate nahi nikla':(Number(bd.rate).toFixed(2)+'% p.a.');
+      const totWarn=(p.totalOutstanding>0&&Math.abs(p.totalOutstanding-bd.monthly*p.remMonths)>1)?` ⚠ Total Outstanding EMI x Left Period (${formatINRDec(bd.monthly*p.remMonths)}) se alag hai, check karo.`:'';
+      el.textContent=bd.rateError
+        ?`⚠ Rate calculate nahi ho raha: Monthly EMI x Left Period (${formatINRDec(bd.monthly*p.remMonths)}) Total Principal (${formatINRDec(p.principal)}) se kam hai. Numbers check karo.`
+        :`Interest rate auto: ${Number(bd.rate).toFixed(2)}% p.a. • Monthly: principal ${formatINRDec(bd.principalPart)} + interest ${formatINRDec(bd.interest)} = EMI ${formatINRDec(bd.monthly)} + IGST ${formatINRDec(bd.igst)} = Total ${formatINRDec(bd.totalHit)} • Remaining Balance: ${formatINRDec(rem)}${totWarn}`;
+    }else{ if(rateInput) rateInput.value=''; el.textContent='Monthly EMI, Total Outstanding, Total Principal, Total Period aur Left Period dalo — interest rate aur IGST app khud calculate karega.'; }
   });
 
+  const rateEl=document.getElementById('eaEmiRate');
+  if(rateEl){ const first=plans[0]; const info=first?planRateInfo(first,fakeCard):null;
+    rateEl.value=info?(info.rateError?'⚠ rate nahi nikla':Number(info.rate).toFixed(2)+'% p.a. (auto)'):'plan se calculate hoga'; }
   const grp=(document.getElementById('eaSharedGroup')?.value||'').trim() || (AXIS_SHARED_IDS.includes(id)?'Axis':'');
   if (grp) {
     const members=state.cards.filter(x=>x.id!==id && sharedGroupOf(x).toLowerCase()===grp.toLowerCase());
@@ -3778,7 +3821,7 @@ function updateAvailPreview() {
       const remTotal=plans.reduce((s,p)=>s+planRemainingPayable(p,fakeCard),0);
       gstEl.textContent = `${plans.length} EMI plan • Principal total: ${formatINRDec(emi)} • Monthly EMI total: ${formatINRDec(cyc.monthly)} + IGST ${formatINRDec(cyc.igst)} = ${formatINRDec(cyc.totalHit)} • Remaining Balance total: ${formatINRDec(remTotal)}`;
     } else {
-      gstEl.textContent = 'EMI par IGST 18% sirf interest component par lagti hai (ek line me). Bank statement ka IGST alag ho to plan me Bank IGST dal do.';
+      gstEl.textContent = 'Interest rate Monthly EMI + Total Principal + Left Period se app khud calculate karta hai. IGST 18% sirf interest component par lagti hai (ek line me).';
     }
   }
 
@@ -4197,7 +4240,7 @@ document.addEventListener('DOMContentLoaded', () => {
     document.getElementById('editAccTitle').textContent = 'Add New Credit Card';
     ['eaName', 'eaDueDate', 'eaStatementDay', 'eaSharedGroup'].forEach(id => document.getElementById(id).value = '');
     ['eaLimit', 'eaOutstanding'].forEach(id => document.getElementById(id).value = 0); renderEmiPlanRows([],16);
-    document.getElementById('eaEmiRate').value = 16;
+    document.getElementById('eaEmiRate').value = '';
     document.getElementById('eaNameWrap').classList.remove('hidden');
     document.getElementById('eaBankWrap').classList.add('hidden');
     document.getElementById('eaCardWrap').classList.remove('hidden');
@@ -4213,7 +4256,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   document.getElementById('eaAddPlanBtn').addEventListener('click', ()=>{
     const plans=collectEmiPlans();
-    plans.push({id:'plan'+Date.now(),name:'EMI '+(plans.length+1),principal:0,monthlyEmi:0,remMonths:0,totalMonths:0,rateAnnual:parseFloat(document.getElementById('eaEmiRate').value)||16});
+    plans.push({id:'plan'+Date.now(),name:'EMI '+(plans.length+1),principal:0,monthlyEmi:0,totalOutstanding:0,remMonths:0,totalMonths:0,rateAnnual:0});
     renderEmiPlanRows(plans, parseFloat(document.getElementById('eaEmiRate').value)||16);
   });
   document.getElementById('closeEditAccBtn').addEventListener('click', () => {
@@ -4264,9 +4307,9 @@ document.addEventListener('DOMContentLoaded', () => {
         c.outstanding = Math.max(0, parseFloat(document.getElementById('eaOutstanding').value) || 0);
         c.dueDate = document.getElementById('eaDueDate').value.trim();
         c.statementDay = Math.min(31, Math.max(0, parseInt(document.getElementById('eaStatementDay').value,10)||0));
-        c.emiRateAnnual = parseFloat(document.getElementById('eaEmiRate').value) || getCardRule(c.id).emiRateAnnual;
         c.emiPlans = collectEmiPlans().filter(p=>p.principal>0||p.monthlyEmi>0)
-          .map(p=>({...p,rateAnnual:p.rateAnnual||c.emiRateAnnual,totalMonths:p.totalMonths||p.remMonths}));
+          .map(p=>{ const info=planRateInfo(p,c); return {...p,rateAnnual:info.rate!==null?info.rate:(p.rateAnnual||c.emiRateAnnual||16),totalMonths:p.totalMonths||p.remMonths}; });
+        c.emiRateAnnual = (c.emiPlans[0]&&c.emiPlans[0].rateAnnual) || c.emiRateAnnual || getCardRule(c.id).emiRateAnnual;
         if(c.emiPlans.length) syncCardEmiAggregates(c);
         else { c.emiOutstanding=0; c.emiMonthly=0; c.emiTotalMonths=0; c.emiRemMonths=0; }
       }
