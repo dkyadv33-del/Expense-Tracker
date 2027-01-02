@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-02f'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102f) */
+const APP_VERSION = '2027-01-02g'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102g) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -1079,7 +1079,7 @@ function renderUpcomingEmisCard() {
       </div>
       <div class="text-right">
         <p class="text-lg font-extrabold text-slate-900">${formatINR(totalWithGst)}</p>
-        <p class="text-[10px] text-slate-500">Is month baki • Base ${formatINR(totalBase)}${totalGst > 0 ? ` + IGST ~${formatINR(totalGst)}` : ''}</p>
+        <p class="text-[10px] text-slate-500">Is month baki • Base ${formatINR(totalBase)}${totalGst > 0 ? ` + IGST ~${totalGst < 10 ? formatINRDec(totalGst) : formatINR(totalGst)}` : ''}</p>
       </div>
     </div>
     ${emis.length === 0 ? `<p class="text-xs text-slate-400 bg-slate-50/70 rounded-xl px-3.5 py-3">Abhi koi active Card EMI, Slice Borrow ya Personal Loan EMI nahi hai.</p>` : `
@@ -1113,13 +1113,13 @@ function renderUpcomingEmisCard() {
               </div>
               <div class="text-right shrink-0">
                 <p class="text-sm font-bold ${isToday ? 'text-rose-700' : paidFull ? 'text-emerald-700' : 'text-slate-900'}">${formatINR(paidFull ? e.totalHit : e.remainingThisMonth)}</p>
-                ${paidFull ? '<p class="text-[10px] text-emerald-700">Paid ✓</p>' : e.paidThisMonth > 0 ? `<p class="text-[10px] text-amber-700">${formatINR(e.paidThisMonth)} paid, baki</p>` : e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. IGST ~${formatINR(e.gstEstimate)}</p>` : ''}
+                ${paidFull ? '<p class="text-[10px] text-emerald-700">Paid ✓</p>' : e.paidThisMonth > 0 ? `<p class="text-[10px] text-amber-700">${formatINR(e.paidThisMonth)} paid, baki</p>` : e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. IGST ~${e.gstEstimate < 10 ? formatINRDec(e.gstEstimate) : formatINR(e.gstEstimate)}</p>` : ''}
                 ${e.overdue && lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days) ? `<p class="text-[10px] text-rose-600">Late fee ~${formatINR(lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days).total)} lag sakta hai (${lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days).label} + GST), due me nahi juda</p>` : ''}
               </div>
             </button>
             ${paidFull
               ? (e.markedPaid ? `<button type="button" data-unmark-paid="emi:${escapeHtml(e.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1.5 rounded-lg shrink-0">Paid ✓<br>undo</button>` : '')
-              : `<button type="button" data-mark-paid-emi="${escapeHtml(e.id)}" data-mark-amt="${round2(e.remainingThisMonth)}" data-mark-name="${escapeHtml(e.name)}" class="text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 rounded-lg shrink-0">Paid ✓</button>`}
+              : `<button type="button" data-emi-pay-flow="${escapeHtml(e.source === 'card' ? 'card_emi:' + e.id : e.source === 'loan' ? 'loan:' + e.id : '')}" data-mark-paid-emi="${escapeHtml(e.id)}" data-mark-amt="${round2(e.remainingThisMonth)}" data-mark-name="${escapeHtml(e.name)}" class="text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1.5 rounded-lg shrink-0">Paid ✓</button>`}
             </div>`;
         }).join('')}
       </div>
@@ -1166,7 +1166,7 @@ function renderUpcomingEmiDetail(emis) {
       : ` <button type="button" data-emi-goto-loans="1" class="text-[11px] font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 px-2.5 py-1 rounded-lg">Manage Slice</button>`));
 
   return `
-    <div class="anim-fade-up rounded-xl bg-slate-50 border ${isToday ? 'border-rose-300' : 'border-indigo-200/80'} p-3.5 sm:p-4 space-y-3">
+    <div id="emiBreakdownDetail" class="anim-fade-up rounded-xl bg-slate-50 border ${isToday ? 'border-rose-300' : 'border-indigo-200/80'} p-3.5 sm:p-4 space-y-3">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <p class="text-xs font-bold text-slate-900 flex items-center gap-1.5">
@@ -1201,6 +1201,7 @@ function renderUpcomingEmiDetail(emis) {
       </div>
 
       <p class="text-[10px] text-slate-400">Est. Remaining Payable = ${e.source === 'slice' ? 'har borrow ki EMI × uske bache months, sabka jod' : 'EMI × bache months'} (principal ${formatINR(e.remainingPrincipal)} + aane wala interest).</p>
+      ${e.rateError ? `<p class="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">Interest rate calculate nahi ho raha — Monthly EMI × bache months, principal se kam hai. Edit Card me EMI/principal/months check karo, tabhi IGST sahi aayega.</p>` : ''}
       ${e.gstEstimate > 0 ? `<p class="text-[11px] text-violet-900 bg-violet-50 border border-violet-200/80 rounded-lg px-3 py-1.5">Monthly: principal <strong>${formatINRDec(e.principalPart||0)}</strong> + interest <strong>${formatINRDec(e.monthlyInterestEst)}</strong> = Base EMI <strong>${formatINRDec(e.amount)}</strong> • IGST 18%: <strong>${formatINRDec(e.gstEstimate)}</strong>${e.igstOverride?' (bank statement wala)':''} • Total hit <strong>${formatINRDec(e.totalHit)}</strong></p>` : ''}
 
       ${e.totalMonths > 0 ? `
@@ -1989,7 +1990,7 @@ async function pushStateToSheet(opts = {}) {
       mode: 'no-cors',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
-        key: getApiKey(),
+        key: localStorage.getItem(API_KEY_STORAGE) || '',
         action: 'saveState',
         onlyBanks: !!opts.onlyBanks,
         onlyLoans: !!opts.onlyLoans,
@@ -2073,7 +2074,7 @@ async function syncFromGoogleSheet(showMsg = false) {
   const icon = btn ? btn.querySelector('svg, i') : null;
   if (icon) icon.classList.add('animate-spin');
   try {
-    const apiKey = getApiKey();
+    const apiKey = showMsg ? getApiKey() : (localStorage.getItem(API_KEY_STORAGE) || '');
     if (!apiKey) {
       if (showMsg) showToast('Secret key required to sync.');
       return;
@@ -3695,15 +3696,9 @@ function initHero() {
   try { frame = (typeof THREE !== 'undefined') ? threeScene() : canvasScene(); }
   catch (e) { try { frame = canvasScene(); } catch (e2) { frame = null; } }
   if (!frame) return;
-  function loop(t) {
-    raf = 0;
-    if (!visible()) return;
-    frame(t || performance.now());
-    raf = requestAnimationFrame(loop);
-  }
-  loop();
-  /* Tab badle to animation ruk jaye, wapas aaye to chale (battery) */
-  setInterval(() => { if (visible() && !raf) loop(); }, 1200);
+  /* Freeze fix (2 Jan): lagatar rAF animation + backdrop-blur ne app
+     hang kar diya tha. Sirf ek static frame banao, loop bilkul nahi. */
+  try { frame(performance.now()); } catch (e) {}
 }
 
 /* ---------------- Tab Persistence & Modals ---------------- */
@@ -3882,20 +3877,83 @@ function downloadFile(content, filename, mime) {
 
 /* ---------------- Boot & Event Listeners ---------------- */
 
+/* EMI Paid/breakdown click delegation script load par hi register karo.
+   Pehle ye bade DOMContentLoaded handler ke beech me tha — init/render me
+   kahin error aaye to handler kabhi bind hi nahi hota tha aur Overview par
+   Paid/breakdown dono mare hue lagte the (2 Jan bug). */
+function openEmiPayFlow(target, amt, name) {
+  populatePayTargetDropdown();
+  document.getElementById('mType').value = 'debit';
+  document.getElementById('mAmount').value = amt || '';
+  document.getElementById('mMerchant').value = `EMI Paid — ${name || ''}`.trim();
+  document.getElementById('mCategory').value = 'EMI & Loan';
+  document.getElementById('mDate').value = localDateStr();
+  if (state.banks.length) document.getElementById('mAccount').value = state.banks[0].id;
+  document.getElementById('mPayTarget').value = target || '';
+  togglePayTargetVisibility();
+  const modal = document.getElementById('addModal');
+  modal.classList.remove('hidden'); modal.classList.add('flex');
+  showToast('EMI payment ki entry taiyaar hai — bank chun kar Save karo.');
+}
+document.addEventListener('click', e => {
+  if (!e.target.closest) return;
+  if (e.target.closest('#closeEmiDetailBtn')) {
+    state.activeUpcomingEmiId = null;
+    renderUpcomingEmisCard();
+    window.lucide?.createIcons();
+    return;
+  }
+  const payBtn = e.target.closest('[data-pay-emi-target],[data-emi-pay-flow]');
+  if (payBtn) {
+    const target = payBtn.dataset.payEmiTarget || payBtn.dataset.emiPayFlow || '';
+    const amt = payBtn.dataset.payEmiAmt || payBtn.dataset.markAmt || '';
+    const name = payBtn.dataset.payEmiName || payBtn.dataset.markName || '';
+    if (target) { openEmiPayFlow(target, amt, name); return; }
+    /* Slice combined: ek payTarget nahi banta, sirf mark karo */
+    state.paidMarks['emi:' + payBtn.dataset.markPaidEmi] = { month: getCurrentMonthKey(), amount: parseAmount(amt), name };
+    saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
+    showToast('Paid mark ho gaya ✓');
+    return;
+  }
+  const markBtn = e.target.closest('[data-mark-paid-emi]');
+  if (markBtn) {
+    state.paidMarks['emi:' + markBtn.dataset.markPaidEmi] = { month: getCurrentMonthKey(), amount: parseAmount(markBtn.dataset.markAmt), name: markBtn.dataset.markName || '' };
+    saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
+    showToast('Paid mark ho gaya ✓ — is month due/overdue nahi dikhega.');
+    return;
+  }
+  const unmarkBtn = e.target.closest('[data-unmark-paid]');
+  if (unmarkBtn) {
+    delete state.paidMarks[unmarkBtn.dataset.unmarkPaid];
+    saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
+    showToast('Paid mark hata diya.');
+    return;
+  }
+  const emiRow = e.target.closest('[data-emi-detail]');
+  if (emiRow) {
+    const id = emiRow.dataset.emiDetail;
+    state.activeUpcomingEmiId = state.activeUpcomingEmiId === id ? null : id;
+    renderUpcomingEmisCard();
+    window.lucide?.createIcons();
+    if (state.activeUpcomingEmiId) {
+      /* Breakdown list ke neeche khulta hai — scroll karke saamne lao,
+         warna khulne par bhi dikhta nahi tha */
+      try { document.getElementById('emiBreakdownDetail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (err) {}
+    }
+  }
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   loadState();
-  initPaiseDiye();
-  initTripParty();
-  initHero();
-  populateDropdowns();
+  [initPaiseDiye, initTripParty, initHero, populateDropdowns].forEach(fn => { try { fn(); } catch (e) { console.error(fn.name, e); } });
   const today = localDateStr();
   document.getElementById('pDate').value = today;
   document.getElementById('mDate').value = today;
 
   // Restore last active tab on refresh
-  switchTab(getSavedTab());
-  renderAccounts();
-  renderLoans();
+  try { switchTab(getSavedTab()); } catch (e) { console.error(e); }
+  try { renderAccounts(); } catch (e) { console.error(e); }
+  try { renderLoans(); } catch (e) { console.error(e); }
   setTimeout(() => syncFromGoogleSheet(false), 500);
 
   document.querySelectorAll('.nav-btn, .mobile-nav-btn').forEach(btn => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
@@ -3974,32 +4032,12 @@ document.addEventListener('DOMContentLoaded', () => {
       showToast(kindLabel + ' ki entry taiyaar hai — bank chun kar Save karo, outstanding utna ghat jayega.');
       return;
     }
-    const unmarkBtn = e.target.closest('[data-unmark-paid]');
-    if (unmarkBtn && !e.target.closest('#tab-overview')) {
-      delete state.paidMarks[unmarkBtn.dataset.unmarkPaid];
-      saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
-      showToast('Paid mark hata diya.');
-    }
   });
 
   document.getElementById('tab-overview').addEventListener('click', e => {
     if (e.target.closest('#closeKpiBreakdownBtn')) {
       state.activeKpi = null;
       renderOverview();
-      return;
-    }
-    if (e.target.closest('#closeEmiDetailBtn')) {
-      state.activeUpcomingEmiId = null;
-      renderUpcomingEmisCard();
-      window.lucide?.createIcons();
-      return;
-    }
-    const emiRow = e.target.closest('[data-emi-detail]');
-    if (emiRow) {
-      const id = emiRow.dataset.emiDetail;
-      state.activeUpcomingEmiId = state.activeUpcomingEmiId === id ? null : id;
-      renderUpcomingEmisCard();
-      window.lucide?.createIcons();
       return;
     }
     const emiEditLoan = e.target.closest('[data-emi-edit-loan]');
@@ -4020,39 +4058,11 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       return;
     }
-    const markEmiBtn = e.target.closest('[data-mark-paid-emi]');
-    if (markEmiBtn) {
-      state.paidMarks['emi:' + markEmiBtn.dataset.markPaidEmi] = { month: getCurrentMonthKey(), amount: parseAmount(markEmiBtn.dataset.markAmt), name: markEmiBtn.dataset.markName || '' };
-      saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
-      showToast('Paid mark ho gaya ✓ — is month due/overdue nahi dikhega, koi bounce charge nahi judega.');
-      return;
-    }
     const markBillBtn = e.target.closest('[data-mark-paid-bill]');
     if (markBillBtn) {
       state.paidMarks['bill:' + markBillBtn.dataset.markPaidBill] = { month: getCurrentMonthKey(), amount: parseAmount(markBillBtn.dataset.markAmt), name: markBillBtn.dataset.markName || '', stmt: markBillBtn.dataset.markStmt || '' };
       saveState(); renderOverview(); renderAccounts(); pushStateToSheet();
       showToast('Bill Paid mark ho gaya ✓');
-      return;
-    }
-    const unmarkBtn = e.target.closest('[data-unmark-paid]');
-    if (unmarkBtn) {
-      delete state.paidMarks[unmarkBtn.dataset.unmarkPaid];
-      saveState(); renderOverview(); renderLoans(); renderAccounts(); pushStateToSheet();
-      showToast('Paid mark hata diya.');
-      return;
-    }
-    const payEmiBtn = e.target.closest('[data-pay-emi-target]');
-    if (payEmiBtn) {
-      populatePayTargetDropdown();
-      document.getElementById('mType').value = 'debit';
-      document.getElementById('mAmount').value = payEmiBtn.dataset.payEmiAmt || '';
-      document.getElementById('mMerchant').value = `EMI Paid — ${payEmiBtn.dataset.payEmiName || ''}`.trim();
-      document.getElementById('mCategory').value = 'EMI & Loan';
-      document.getElementById('mDate').value = localDateStr();
-      if (state.banks.length) document.getElementById('mAccount').value = state.banks[0].id;
-      document.getElementById('mPayTarget').value = payEmiBtn.dataset.payEmiTarget;
-      togglePayTargetVisibility();
-      addModal.classList.remove('hidden'); addModal.classList.add('flex');
       return;
     }
     const payCardBtn = e.target.closest('[data-pay-card]');

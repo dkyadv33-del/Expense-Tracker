@@ -411,3 +411,7 @@ html.dark .mobile-nav-btn[aria-current="page"]{background:rgba(59,130,246,.25);c
   .reveal{opacity:1;transform:none}
   .tp-pop,.tp-rise,.btn-success,#toast:not(.hidden){animation:none!important}
 }
+
+/* Freeze fix 2027-01-02: heavy blur/blob animation band, app halka chalega */
+body::before, body::after { animation: none !important; filter: blur(40px); }
+.card-shadow, .glass-nav, .glass-inner { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
