@@ -758,6 +758,35 @@ function showToast(msg, opts = {}) {
 document.addEventListener('click', e => {
   if (e.target.closest && e.target.closest('#toastClose')) hideToast();
 });
+/* Mouse pointer follow glow (Đeepak): halka gradient pointer ke peeche smooth
+   chale. transform se, rAF sirf jab pointer hile, pointer-events none —
+   click me rukawat bilkul nahi. Touch par bhi halka chalega, reduced-motion
+   par band. Page hidden ho to loop ruk jata hai. */
+(function initPointerGlow(){
+  if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const glow = document.getElementById('pointerGlow');
+  if (!glow) return;
+  let tx = -400, ty = -400, x = tx, y = ty, raf = 0, lastMove = 0;
+  function loop(t){
+    raf = 0;
+    if (document.hidden) return;
+    x += (tx - x) * 0.12; y += (ty - y) * 0.12;
+    glow.style.transform = `translate3d(${x - 180}px, ${y - 180}px, 0)`;
+    /* Pointer ruk jaye aur glow pahunch jaye to loop band — freeze nahi */
+    if (Math.abs(tx - x) > 0.5 || Math.abs(ty - y) > 0.5 || t - lastMove < 120) {
+      raf = requestAnimationFrame(loop);
+    }
+  }
+  document.addEventListener('pointermove', e => {
+    tx = e.clientX; ty = e.clientY; lastMove = performance.now();
+    glow.style.opacity = '1';
+    if (!raf && !document.hidden) raf = requestAnimationFrame(loop);
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => { glow.style.opacity = '0'; });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && raf) { cancelAnimationFrame(raf); raf = 0; }
+  });
+})();
 function getAllAccountsList() {
   const list = [];
   state.banks.forEach(b => list.push({ id: b.id, name: b.name, group: 'bank', color: b.color }));
