@@ -33,7 +33,7 @@
         </div>
         <div class="min-w-0">
           <h1 class="text-base font-bold tracking-tight text-slate-900 truncate">MyMoney Tracker</h1>
-          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · v2027-01-02b · White-Blue</p>
+          <p class="text-[11px] text-slate-500 truncate">Live Sheet Sync · v2027-01-02e · White-Blue</p>
         </div>
       </div>
 
@@ -826,7 +826,7 @@
               <p class="text-xs font-bold text-violet-900">EMI Plans (ek card par 2+ EMI chal sakti hain)</p>
               <button type="button" id="eaAddPlanBtn" class="text-[11px] font-bold text-white bg-violet-600 hover:bg-violet-700 px-2.5 py-1 rounded-lg shrink-0">+ EMI Plan</button>
             </div>
-            <p class="text-[10px] text-violet-700">Sirf <strong>Outstanding Principal</strong> + bache months dalo — Monthly EMI aur Remaining Balance (interest + 18% GST ke saath) app khud calculate karega. Bank EMI alag ho to Monthly EMI me likh do, wahi chalegi.</p>
+            <p class="text-[10px] text-violet-700">Sirf <strong>Outstanding Principal</strong> + bache months dalo — Monthly EMI aur Remaining Balance (interest + 18% IGST ke saath) app khud calculate karega. Bank EMI alag ho to Monthly EMI me likh do, statement ka IGST alag ho to Bank IGST me likh do — wahi chalega.</p>
             <div id="eaEmiPlans" class="space-y-2.5"></div>
             <p id="eaGstPreview" class="text-[11px] font-medium text-violet-900 bg-white/80 rounded-lg px-2.5 py-1.5"></p>
           </div>
@@ -898,7 +898,7 @@
       <div class="flex items-center justify-between">
         <div>
           <h3 class="text-base font-bold text-slate-900">Card GST, EMI &amp; Minimum Due Calculator</h3>
-          <p class="text-[11px] text-slate-500">Official MITC rates • GST = 18% (9% CGST + 9% SGST)</p>
+          <p class="text-[11px] text-slate-500">Official MITC rates • IGST = 18% (interest/charges par, ek line)</p>
         </div>
         <button id="closeCalcBtn" type="button" aria-label="Close" class="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg"><i data-lucide="x" class="w-5 h-5"></i></button>
       </div>
@@ -912,7 +912,7 @@
           <label for="calcMode" class="block text-xs font-semibold text-slate-600 mb-1">Mode</label>
           <select id="calcMode" class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl">
             <option value="mad">Minimum Due + Interest</option>
-            <option value="emi">EMI + CGST/SGST (18%)</option>
+            <option value="emi">EMI + IGST (18%)</option>
           </select>
         </div>
       </div>
@@ -1044,6 +1044,6 @@
   </div>
 
   <script defer src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-  <script src="app.js?v=20270102d"></script>
+  <script src="app.js?v=20270102e"></script>
 </body>
 </html>

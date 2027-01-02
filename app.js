@@ -1,6 +1,6 @@
 const SHEET_API_URL = 'https://script.google.com/macros/s/AKfycbx4J8AeXNpYXG0ekehEeQ9DH-TfFl2zKC9BAwIQTwW3B35gA1M12iUPoi1lLXbca73I/exec';
 const STORAGE_KEY = 'mymoney_live_v2';
-const APP_VERSION = '2027-01-02d'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102d) */
+const APP_VERSION = '2027-01-02e'; /* cache-bust: index.html me app.js?v= isi se match kare (20270102e) */
 const ACTIVE_TAB_KEY = 'mymoney_active_tab_v1';
 
 const API_KEY_STORAGE = 'mymoney_api_key_v1';
@@ -199,7 +199,8 @@ function calcEmiSchedule(principal, annualRatePct, months) {
     baseEmi = P * r * pow / (pow - 1);
   }
   const firstMonthInterest = P * r;
-  const firstMonthGst = firstMonthInterest * 0.18;
+  const firstMonthGst = firstMonthInterest * 0.18; /* bank EMI interest par IGST 18% ek line me lagata hai */
+  const igst = firstMonthGst;
   const cgst = firstMonthGst / 2;
   const sgst = firstMonthGst / 2;
 
@@ -216,6 +217,7 @@ function calcEmiSchedule(principal, annualRatePct, months) {
     baseEmi,
     firstMonthInterest,
     firstMonthGst,
+    igst,
     cgst,
     sgst,
     firstMonthTotalHit: baseEmi + firstMonthGst,
@@ -272,6 +274,32 @@ function planMonthly(p, card){
   const rate=Number(p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
   return round2(calcEmiSchedule(prin,rate,n).baseEmi);
 }
+/* Har plan ka is cycle ka breakdown: principal hissa + interest + IGST (18% interest par, ek line).
+   Bank statement ka IGST alag ho to plan.igstMonthly override wahi chalega (jaise IDFC 44.82),
+   usse implied interest = IGST/0.18. Khaali ho to principal x rate se auto. */
+function planBreakdown(p,card){
+  const prin=Number(p&&p.principal)||0;
+  const rate=Number(p&&p.rateAnnual)||Number(card&&card.emiRateAnnual)||16;
+  const monthly=planMonthly(p,card);
+  const igstOverride=Number(p&&p.igstMonthly)||0;
+  const autoInterest=round2(prin*(rate/12/100));
+  const interest=igstOverride>0?round2(igstOverride/0.18):autoInterest;
+  const igst=igstOverride>0?round2(igstOverride):round2(autoInterest*0.18);
+  const principalPart=round2(Math.max(0,monthly-interest));
+  return {monthly,interest,autoInterest,igst,igstOverride:igstOverride>0,principalPart,
+    totalHit:round2(monthly+igst),rate};
+}
+/* Card ke saare plans ka is billing cycle ka EMI hissa (installment + IGST) */
+function cardEmiCycle(card){
+  const plans=normalizeEmiPlans(card).filter(p=>(Number(p.principal)||0)>0||planMonthly(p,card)>0);
+  const parts=plans.map(p=>({plan:p,...planBreakdown(p,card)}));
+  return {parts,
+    monthly:round2(parts.reduce((s,x)=>s+x.monthly,0)),
+    interest:round2(parts.reduce((s,x)=>s+x.interest,0)),
+    igst:round2(parts.reduce((s,x)=>s+x.igst,0)),
+    principalPart:round2(parts.reduce((s,x)=>s+x.principalPart,0)),
+    totalHit:round2(parts.reduce((s,x)=>s+x.totalHit,0))};
+}
 function planRemainingPayable(p,card){
   const prin=Number(p&&p.principal)||0, n=parseInt(p&&p.remMonths,10)||0;
   if(prin<=0) return 0;
@@ -286,7 +314,7 @@ function normalizeEmiPlans(card){
   if(!card) return [];
   let plans=Array.isArray(card.emiPlans)?card.emiPlans.filter(p=>p&&typeof p==='object'):[];
   plans=plans.map((p,i)=>({id:String(p.id||('plan'+(i+1))),name:String(p.name||('EMI '+(i+1))),
-    principal:Math.max(0,parseAmount(p.principal)),monthlyEmi:Math.max(0,parseAmount(p.monthlyEmi)),
+    principal:Math.max(0,parseAmount(p.principal)),monthlyEmi:Math.max(0,parseAmount(p.monthlyEmi)),igstMonthly:Math.max(0,parseAmount(p.igstMonthly)),
     totalMonths:Math.max(0,parseInt(p.totalMonths,10)||0),remMonths:Math.max(0,parseInt(p.remMonths,10)||0),
     rateAnnual:Number(p.rateAnnual)||Number(card.emiRateAnnual)||16}));
   if(!plans.length && ((Number(card.emiOutstanding)||0)>0||(Number(card.emiMonthly)||0)>0)){
@@ -414,21 +442,29 @@ function getBillingCycle(card, now=new Date()){
 }
 function billingHtml(c){
   const b=getBillingCycle(c);
-  const dueTxt=b.billedDue<=0?'Paid ✓ — koi bill due nahi':b.dueInDays<0?`${Math.abs(b.dueInDays)} din overdue`:b.dueInDays===0?'AAJ due hai':`${b.dueInDays} din me due`;
+  /* Total Due billing date ke hisaab se: Current Outstanding (statement bill)
+     + is cycle ki EMI installment(s) + EMI interest par IGST. */
+  const emiCycle=cardEmiCycle(c);
+  const totalDue=round2(b.billedDue+emiCycle.totalHit);
+  const dueTxt=totalDue<=0?'Paid \u2713 \u2014 koi bill due nahi':b.dueInDays<0?`${Math.abs(b.dueInDays)} din overdue`:b.dueInDays===0?'AAJ due hai':`${b.dueInDays} din me due`;
   const emiPrin=Number(c.emiOutstanding)||0;
   const totalOut=round2(b.outstanding+emiPrin);
-  const emiInBill=Math.min(b.billedDue, Number(c.emiMonthly)||0);
-  const minDue=b.billedDue>0?calcMadAndInterest(c.id,b.billedDue,emiInBill).mad:0;
+  /* Minimum Due: EMI installment+IGST pura + retail billed ka MAD% (bank rule) */
+  const minDue=totalDue>0?round2(Math.min(totalDue, emiCycle.totalHit + (b.billedDue>0?calcMadAndInterest(c.id,b.billedDue,0).mad:0))):0;
   const payBtn=(kind,label,amt,cls)=>amt>0.004?`<button type="button" data-pay-card="${escapeHtml(c.id)}" data-pay-kind="${kind}" data-pay-amt="${round2(amt)}" data-pay-name="${escapeHtml(c.name)}" class="text-[10px] font-bold text-white ${cls} px-2 py-1.5 rounded-lg flex-1">${label}<br>${formatINR(amt)}</button>`:'';
+  const emiRows=emiCycle.parts.map(x=>`<div class="flex justify-between text-slate-600"><span>${escapeHtml(x.plan.name||'EMI')} installment (principal ${formatINR(x.principalPart)} + interest ${formatINR(x.interest)})</span><strong class="text-slate-800">${formatINR(x.monthly)}</strong></div>
+    <div class="flex justify-between text-slate-600"><span>${escapeHtml(x.plan.name||'EMI')} IGST 18%${x.igstOverride?' (bank statement wala)':' (interest par)'}</span><strong class="text-slate-800">${formatINR(x.igst)}</strong></div>`).join('');
   return `<div class="bg-indigo-50/70 border border-indigo-100 rounded-xl px-2.5 py-2 text-[11px] space-y-1">
-    <div class="flex justify-between"><span class="text-indigo-900 font-semibold">🧾 Current Due / Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
-    <div class="flex justify-between"><span class="text-slate-600">Due ${fmtD(b.due)} • ${dueTxt}</span><span class="text-slate-500">Stmt ${b.stmtDay} tarikh</span></div>
+    <div class="flex justify-between"><span class="text-indigo-900 font-semibold">\u{1F9FE} Current Outstanding / Billed (${b.billedLabel})</span><strong class="text-rose-700">${formatINR(b.billedDue)}</strong></div>
+    ${emiRows}
+    <div class="flex justify-between border-t border-indigo-200 pt-1"><span class="text-indigo-900 font-bold">Total Due (bill + EMI + IGST)</span><strong class="text-rose-700">${formatINR(totalDue)}</strong></div>
+    <div class="flex justify-between"><span class="text-slate-600">Due ${fmtD(b.due)} \u2022 ${dueTxt}</span><span class="text-slate-500">Stmt ${b.stmtDay} tarikh</span></div>
     <div class="flex justify-between"><span class="text-slate-600">Next cycle (${b.cycleLabel})</span><strong class="text-indigo-700">${formatINR(b.currentSpend)}</strong></div>
     <div class="flex justify-between"><span class="text-slate-600">Total Outstanding (bill + EMI principal)</span><strong class="text-slate-800">${formatINR(totalOut)}</strong></div>
-    ${b.billedDue>0&&b.dueInDays<-3&&lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays)?`<p class="text-[10px] text-rose-700">Late fee ~${formatINR(lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).total)} lag sakta hai (${lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).label} + GST) — due me nahi juda hai.</p>`:''}
-    <p class="text-[10px] text-slate-400">Statement tarikh ka kharcha next bill me aayega. Paid chuno — entry banegi, bank chun kar save karna hai.</p>
-    ${b.billMarkedPaid?`<button type="button" data-unmark-paid="bill:${escapeHtml(c.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg">Paid ✓ (undo)</button>`
-      :`<div class="flex gap-1.5">${payBtn('total','Total Outstanding',totalOut,'bg-indigo-600 hover:bg-indigo-700')}${payBtn('current','Current Due',b.billedDue,'bg-emerald-600 hover:bg-emerald-700')}${payBtn('minimum','Minimum Due',minDue,'bg-amber-600 hover:bg-amber-700')}</div>`}</div>`;
+    ${b.billedDue>0&&b.dueInDays<-3&&lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays)?`<p class="text-[10px] text-rose-700">Late fee ~${formatINR(lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).total)} lag sakta hai (${lateFeeEstimate(issuerOfCard(c.id),b.billedDue,-b.dueInDays).label} + GST) \u2014 due me nahi juda hai.</p>`:''}
+    <p class="text-[10px] text-slate-400">Statement tarikh ka kharcha next bill me aayega. Paid chuno \u2014 entry banegi, bank chun kar save karna hai.</p>
+    ${b.billMarkedPaid?`<button type="button" data-unmark-paid="bill:${escapeHtml(c.id)}" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-1 rounded-lg">Paid \u2713 (undo)</button>`
+      :`<div class="flex gap-1.5">${payBtn('total','Total Outstanding',totalOut,'bg-indigo-600 hover:bg-indigo-700')}${payBtn('current','Current Due (Total Due)',totalDue,'bg-emerald-600 hover:bg-emerald-700')}${payBtn('minimum','Minimum Due',minDue,'bg-amber-600 hover:bg-amber-700')}</div>`}</div>`;
 }
 
 function getOverdueInfo(dueDateStr, matchNames, targets, dueAmount) {
@@ -513,9 +549,10 @@ function getUpcomingEmis() {
     const plans=normalizeEmiPlans(c).filter(p=>(Number(p.principal)||0)>0||planMonthly(p,c)>0);
     plans.forEach(p=>{
       const rate=Number(p.rateAnnual)||Number(c.emiRateAnnual)||getCardRule(c.id).emiRateAnnual;
-      const mo=planMonthly(p,c);
-      const monthlyInterestEst=(Number(p.principal)||0)*(rate/12/100);
-      const gstEst=monthlyInterestEst*0.18;
+      const bd=planBreakdown(p,c);
+      const mo=bd.monthly;
+      const monthlyInterestEst=bd.interest;
+      const gstEst=bd.igst;
       items.push({
         id:`${c.id}:${p.id}`, cardId:c.id, planId:p.id,
         name:`${c.name} ${p.name||'EMI'}`,
@@ -524,7 +561,7 @@ function getUpcomingEmis() {
         remainingPrincipal:Number(p.principal)||0,
         remainingPayable:planRemainingPayable(p,c),
         totalMonths:Number(p.totalMonths)||0, remMonths:Number(p.remMonths)||0,
-        monthlyInterestEst, rateAnnual:rate,
+        monthlyInterestEst, principalPart:bd.principalPart, igstOverride:bd.igstOverride, rateAnnual:rate,
         targets:[`card_emi:${c.id}:${p.id}`], issuer:issuerOfCard(c.id), source:'card'
       });
     });
@@ -559,7 +596,7 @@ function normalizeStateData(p) {
   const clean = (arr, fields) => Array.isArray(arr) ? arr.filter(x => x && typeof x === 'object').map(x => numFields({ ...x }, fields)) : undefined;
   return {
     banks: clean(p.banks, ['balance']),
-    cards: (clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths'])||[]).map(c=>{if(Array.isArray(c.emiPlans))c.emiPlans=c.emiPlans.filter(x=>x&&typeof x==='object').map(x=>({...x,principal:parseAmount(x.principal),monthlyEmi:parseAmount(x.monthlyEmi)}));return c;}),
+    cards: (clean(p.cards, ['limit','outstanding','emiOutstanding','emiMonthly','emiTotalMonths','emiRemMonths'])||[]).map(c=>{if(Array.isArray(c.emiPlans))c.emiPlans=c.emiPlans.filter(x=>x&&typeof x==='object').map(x=>({...x,principal:parseAmount(x.principal),monthlyEmi:parseAmount(x.monthlyEmi),igstMonthly:parseAmount(x.igstMonthly)}));return c;}),
     loans: clean(p.loans, ['outstanding','emi','totalMonths','remMonths','totalPaid']),
     transactions: Array.isArray(p.transactions) ? p.transactions.filter(t => t && typeof t === 'object').map(t => ({ ...t, type: normTxType(t.type), amount: Math.abs(parseAmount(t.amount)) })) : undefined,
     paidMarks: (p.paidMarks && typeof p.paidMarks === 'object' && !Array.isArray(p.paidMarks)) ? p.paidMarks : undefined,
@@ -1003,12 +1040,12 @@ function renderUpcomingEmisCard() {
             ${overdueCount > 0 ? `<span class="text-[10px] font-bold bg-rose-700 text-white px-2 py-0.5 rounded-full">${overdueCount} OVERDUE</span>` : ''}
             ${dueTodayCount > 0 ? `<span class="text-[10px] font-bold bg-rose-600 text-white px-2 py-0.5 rounded-full">${dueTodayCount} Due Today</span>` : ''}
           </h2>
-          <p class="text-[11px] text-slate-500">${emis.length} active • Card EMI incl. est. 18% GST (9% CGST + 9% SGST)</p>
+          <p class="text-[11px] text-slate-500">${emis.length} active • Card EMI incl. IGST 18% (interest par)</p>
         </div>
       </div>
       <div class="text-right">
         <p class="text-lg font-extrabold text-slate-900">${formatINR(totalWithGst)}</p>
-        <p class="text-[10px] text-slate-500">Is month baki • Base ${formatINR(totalBase)}${totalGst > 0 ? ` + GST ~${formatINR(totalGst)}` : ''}</p>
+        <p class="text-[10px] text-slate-500">Is month baki • Base ${formatINR(totalBase)}${totalGst > 0 ? ` + IGST ~${formatINR(totalGst)}` : ''}</p>
       </div>
     </div>
     ${emis.length === 0 ? `<p class="text-xs text-slate-400 bg-slate-50/70 rounded-xl px-3.5 py-3">Abhi koi active Card EMI, Slice Borrow ya Personal Loan EMI nahi hai.</p>` : `
@@ -1042,7 +1079,7 @@ function renderUpcomingEmisCard() {
               </div>
               <div class="text-right shrink-0">
                 <p class="text-sm font-bold ${isToday ? 'text-rose-700' : paidFull ? 'text-emerald-700' : 'text-slate-900'}">${formatINR(paidFull ? e.totalHit : e.remainingThisMonth)}</p>
-                ${paidFull ? '<p class="text-[10px] text-emerald-700">Paid ✓</p>' : e.paidThisMonth > 0 ? `<p class="text-[10px] text-amber-700">${formatINR(e.paidThisMonth)} paid, baki</p>` : e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. GST ~${formatINR(e.gstEstimate)}</p>` : ''}
+                ${paidFull ? '<p class="text-[10px] text-emerald-700">Paid ✓</p>' : e.paidThisMonth > 0 ? `<p class="text-[10px] text-amber-700">${formatINR(e.paidThisMonth)} paid, baki</p>` : e.gstEstimate > 0 ? `<p class="text-[10px] text-violet-700">incl. IGST ~${formatINR(e.gstEstimate)}</p>` : ''}
                 ${e.overdue && lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days) ? `<p class="text-[10px] text-rose-600">Late fee ~${formatINR(lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days).total)} lag sakta hai (${lateFeeEstimate(e.issuer, e.remainingThisMonth, e.overdue.days).label} + GST), due me nahi juda</p>` : ''}
               </div>
             </button>
@@ -1130,7 +1167,7 @@ function renderUpcomingEmiDetail(emis) {
       </div>
 
       <p class="text-[10px] text-slate-400">Est. Remaining Payable = ${e.source === 'slice' ? 'har borrow ki EMI × uske bache months, sabka jod' : 'EMI × bache months'} (principal ${formatINR(e.remainingPrincipal)} + aane wala interest).</p>
-      ${e.gstEstimate > 0 ? `<p class="text-[11px] text-violet-900 bg-violet-50 border border-violet-200/80 rounded-lg px-3 py-1.5">Est. Monthly Interest: <strong>${formatINRDec(e.monthlyInterestEst)}</strong> • GST 18%: <strong>${formatINRDec(e.gstEstimate)}</strong> (CGST ${formatINRDec(e.gstEstimate / 2)} + SGST ${formatINRDec(e.gstEstimate / 2)})</p>` : ''}
+      ${e.gstEstimate > 0 ? `<p class="text-[11px] text-violet-900 bg-violet-50 border border-violet-200/80 rounded-lg px-3 py-1.5">Monthly: principal <strong>${formatINRDec(e.principalPart||0)}</strong> + interest <strong>${formatINRDec(e.monthlyInterestEst)}</strong> = Base EMI <strong>${formatINRDec(e.amount)}</strong> • IGST 18%: <strong>${formatINRDec(e.gstEstimate)}</strong>${e.igstOverride?' (bank statement wala)':''} • Total hit <strong>${formatINRDec(e.totalHit)}</strong></p>` : ''}
 
       ${e.totalMonths > 0 ? `
         <div>
@@ -1601,7 +1638,7 @@ function renderAccountSpotlight(accId, filteredTxs, curMonth) {
           <div class="bg-violet-50 rounded-xl p-3"><p class="text-[10px] font-medium text-violet-700">EMI Balance</p><p class="text-base font-bold text-violet-800 mt-0.5">${formatINR(emiOut)}</p></div>
           <div class="bg-amber-50 rounded-xl p-3"><p class="text-[10px] font-medium text-amber-700">Est. Min Due (${rule.madPct}%)</p><p class="text-base font-bold text-amber-800 mt-0.5">${formatINR(madEst.mad)}</p></div>
         </div>
-        ${out > 0 ? `<p class="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Sirf MAD bharne par 30 din mein ~<strong>${formatINRDec(madEst.interest)}</strong> interest + <strong>${formatINRDec(madEst.gst)}</strong> GST (9% CGST + 9% SGST) lagega.</p>` : ''}
+        ${out > 0 ? `<p class="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">Sirf MAD bharne par 30 din mein ~<strong>${formatINRDec(madEst.interest)}</strong> interest + <strong>${formatINRDec(madEst.gst)}</strong> IGST (18%) lagega.</p>` : ''}
         <div class="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
           <span>Card Spend: <strong class="text-rose-600">${formatINR(sumDr)}</strong> • Entries: <strong class="text-slate-900">${filteredTxs.length}</strong></span>
           <button type="button" data-acc-reset="all" class="text-indigo-600 hover:underline font-semibold">← Back to All</button>
@@ -1787,7 +1824,7 @@ function renderAccounts() {
         </div>
         ${hasEmi ? `
           <div class="bg-violet-50 border border-violet-100 rounded-xl px-2.5 py-2 text-[11px] text-violet-900 space-y-0.5">
-            ${normalizeEmiPlans(c).map(p=>`<div class="flex justify-between"><span>${escapeHtml(p.name||'EMI')}: principal ${formatINR(p.principal)} • ${p.remMonths||0} mo left</span><strong>${formatINR(planMonthly(p,c))}/mo</strong></div>`).join('')}
+            ${normalizeEmiPlans(c).map(p=>{const bd=planBreakdown(p,c);return `<div class="flex justify-between"><span>${escapeHtml(p.name||'EMI')}: principal ${formatINR(p.principal)} • ${p.remMonths||0} mo left • EMI ${formatINR(bd.monthly)} + IGST ${formatINR(bd.igst)}</span><strong>${formatINR(bd.totalHit)}/mo</strong></div>`;}).join('')}
             <div class="flex justify-between"><span>EMI Principal Total:</span><strong>${formatINR(c.emiOutstanding)}</strong></div>
             <div class="flex justify-between"><span>Remaining Balance (interest+GST):</span><strong>${formatINR(cardEmiRemainingPayable(c))}</strong></div>
             <div class="flex justify-between"><span>Monthly EMI Total:</span><strong>${formatINR(c.emiMonthly)}</strong></div>
@@ -3683,6 +3720,7 @@ function emiPlanRowHtml(p,i,cardRate){
       ${f('monthlyEmi','Monthly EMI (₹) — khaali = auto',p.monthlyEmi,'auto calculate')}
       ${f('rateAnnual','Interest (% p.a.)',p.rateAnnual||cardRate,'16','0.1')}
       ${f('totalMonths','Total Period (Months)',p.totalMonths,'e.g. 12','1')}
+      ${f('igstMonthly','Bank IGST (₹/mo) — khaali = auto',p.igstMonthly,'statement wala, e.g. 44.82')}
     </div>
     <p data-plan-calc class="text-[11px] font-medium text-violet-900 bg-violet-50 rounded-lg px-2.5 py-1.5"></p>
   </div>`;
@@ -3694,6 +3732,7 @@ function collectEmiPlans(){
     return {id:row.dataset.planId||('plan'+(i+1)),name:(g('name').value||'').trim()||('EMI '+(i+1)),
       principal:Math.max(0,parseFloat(g('principal').value)||0),
       monthlyEmi:Math.max(0,parseFloat(g('monthlyEmi').value)||0),
+      igstMonthly:Math.max(0,parseFloat(g('igstMonthly').value)||0),
       remMonths:Math.max(0,parseInt(g('remMonths').value,10)||0),
       totalMonths:Math.max(0,parseInt(g('totalMonths').value,10)||0),
       rateAnnual:parseFloat(g('rateAnnual').value)||0};
@@ -3718,9 +3757,8 @@ function updateAvailPreview() {
     const all=collectEmiPlans(); const p=all[i]; const el=row.querySelector('[data-plan-calc]');
     if(!el||!p) return;
     if(p.principal>0&&p.remMonths>0){
-      const mo=planMonthly(p,fakeCard), rem=planRemainingPayable(p,fakeCard);
-      const moInt=p.principal*((p.rateAnnual||emiRate)/12/100);
-      el.textContent=`Monthly EMI: ${formatINRDec(mo)}${p.monthlyEmi>0?' (bank wali)':' (auto)'} • Remaining Balance: ${formatINRDec(rem)} • Interest/mo ~${formatINRDec(moInt)} + GST ${formatINRDec(moInt*0.18)}`;
+      const bd=planBreakdown(p,fakeCard), rem=planRemainingPayable(p,fakeCard);
+      el.textContent=`Monthly: principal ${formatINRDec(bd.principalPart)} + interest ${formatINRDec(bd.interest)} = EMI ${formatINRDec(bd.monthly)}${p.monthlyEmi>0?' (bank wali)':' (auto)'} + IGST ${formatINRDec(bd.igst)}${bd.igstOverride?' (bank wala)':''} = Total ${formatINRDec(bd.totalHit)} • Remaining Balance: ${formatINRDec(rem)}`;
     }else el.textContent='Principal + months dalo, baaki app calculate karega.';
   });
 
@@ -3736,11 +3774,11 @@ function updateAvailPreview() {
   const gstEl = document.getElementById('eaGstPreview');
   if (gstEl) {
     if (emi > 0) {
-      const moTotal=plans.reduce((s,p)=>s+planMonthly(p,fakeCard),0);
+      const cyc=cardEmiCycle({emiRateAnnual:emiRate,emiPlans:plans});
       const remTotal=plans.reduce((s,p)=>s+planRemainingPayable(p,fakeCard),0);
-      gstEl.textContent = `${plans.length} EMI plan • Principal total: ${formatINRDec(emi)} • Monthly EMI total: ${formatINRDec(moTotal)} • Remaining Balance total: ${formatINRDec(remTotal)}`;
+      gstEl.textContent = `${plans.length} EMI plan • Principal total: ${formatINRDec(emi)} • Monthly EMI total: ${formatINRDec(cyc.monthly)} + IGST ${formatINRDec(cyc.igst)} = ${formatINRDec(cyc.totalHit)} • Remaining Balance total: ${formatINRDec(remTotal)}`;
     } else {
-      gstEl.textContent = 'EMI GST (18% = 9% CGST + 9% SGST) sirf interest component par lagti hai.';
+      gstEl.textContent = 'EMI par IGST 18% sirf interest component par lagti hai (ek line me). Bank statement ka IGST alag ho to plan me Bank IGST dal do.';
     }
   }
 
@@ -3769,7 +3807,7 @@ function updateCalculatorUI() {
       <div class="flex justify-between"><span>Minimum Amount Due (${res.rule.madPct}% + 100% EMI):</span><strong>${formatINRDec(res.mad)}</strong></div>
       <div class="flex justify-between"><span>Paid / Carried Forward:</span><strong>${formatINRDec(res.paid)} / ${formatINRDec(res.unpaid)}</strong></div>
       <div class="flex justify-between text-rose-700"><span>Interest (${days} days):</span><strong>${formatINRDec(res.interest)}</strong></div>
-      <div class="flex justify-between text-rose-700"><span>CGST (9%) + SGST (9%) = 18%:</span><strong>${formatINRDec(res.cgst)} + ${formatINRDec(res.sgst)} = ${formatINRDec(res.gst)}</strong></div>
+      <div class="flex justify-between text-rose-700"><span>IGST (18% interest par):</span><strong>${formatINRDec(res.gst)}</strong></div>
       <div class="flex justify-between border-t border-amber-300/70 pt-1.5 text-sm font-bold text-slate-900"><span>Next Bill Est. (Unpaid + Int + GST):</span><span>${formatINRDec(res.nextBillEstimate)}</span></div>
     `;
   } else {
@@ -3781,10 +3819,10 @@ function updateCalculatorUI() {
     document.getElementById('calcEmiResult').innerHTML = `
       <div class="flex justify-between"><span>Base Monthly EMI (Principal + Interest):</span><strong>${formatINRDec(res.baseEmi)}</strong></div>
       <div class="flex justify-between"><span>1st Month Interest:</span><strong>${formatINRDec(res.firstMonthInterest)}</strong></div>
-      <div class="flex justify-between text-violet-800"><span>1st Month CGST (9%) + SGST (9%):</span><strong>${formatINRDec(res.cgst)} + ${formatINRDec(res.sgst)} = ${formatINRDec(res.firstMonthGst)}</strong></div>
+      <div class="flex justify-between text-violet-800"><span>1st Month IGST (18% interest par):</span><strong>${formatINRDec(res.igst)}</strong></div>
       <div class="flex justify-between font-bold text-violet-900"><span>1st Month Total Card Bill Hit:</span><span>${formatINRDec(res.firstMonthTotalHit)}</span></div>
       <div class="flex justify-between border-t border-violet-300/70 pt-1.5"><span>Total Interest (${months} mo):</span><strong>${formatINRDec(res.totalInterest)}</strong></div>
-      <div class="flex justify-between"><span>Total GST (18% on Interest):</span><strong>${formatINRDec(res.totalGst)}</strong></div>
+      <div class="flex justify-between"><span>Total IGST (18% on Interest):</span><strong>${formatINRDec(res.totalGst)}</strong></div>
       <div class="flex justify-between text-sm font-bold text-slate-900"><span>Total Real Cost:</span><span>${formatINRDec(res.totalPayable)}</span></div>
     `;
   }
