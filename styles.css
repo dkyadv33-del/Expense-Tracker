@@ -415,3 +415,44 @@ html.dark .mobile-nav-btn[aria-current="page"]{background:rgba(59,130,246,.25);c
 /* Freeze fix 2027-01-02: heavy blur/blob animation band, app halka chalega */
 body::before, body::after { animation: none !important; filter: blur(40px); }
 .card-shadow, .glass-nav, .glass-inner { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+
+/* ============================================================
+   LAPTOP / DESKTOP LAYOUT FIX — v20270102i (2027-01-02)
+   Phone (<1024px) bilkul nahi chhua. Laptop par nav label
+   2-3 line me tut rahe the, main sirf 1152px chauda tha aur
+   hero zyada bada tha — ye sirf badi screen ke liye hai.
+   ============================================================ */
+@media (min-width:1024px){
+  html,body{overflow-x:clip}
+  /* Content center, saans lene ki jagah */
+  main{max-width:1360px;padding:24px 24px 48px}
+  .tab-panel>*+*{margin-top:20px}
+  /* Cards grid barabar, kuch kate nahi */
+  main .grid>*{min-width:0}
+  #banksGrid,#cardsGrid,#sliceLoansGrid,#otherLoansGrid,
+  #overviewBanksRow,#overviewCardsRow{gap:16px}
+  #banksGrid>*,#cardsGrid>*,#sliceLoansGrid>*,#otherLoansGrid>*{height:100%}
+  .kpi-card p{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  /* Hero proportion: bada banner nahi, saaf strip */
+  .hero-content{padding:28px 36px}
+  .hero-content .t-display{font-size:38px;line-height:44px}
+  .hero-content p{max-width:520px}
+}
+@media (min-width:1600px){
+  main{max-width:1440px}
+}
+/* Desktop nav (xl = 1280px+): ek line, label kabhi na tute */
+@media (min-width:1280px){
+  header>div{max-width:1600px;padding-left:20px;padding-right:20px;gap:12px}
+  header nav[aria-label="Main desktop"]{flex:1 1 auto;justify-content:center;min-width:0}
+  .nav-btn{white-space:nowrap;padding:6px 9px;font-size:13px;gap:5px;flex:0 0 auto}
+  .nav-btn svg{width:15px;height:15px;flex:0 0 auto}
+  header h1,header p{white-space:nowrap}
+  header .shrink-0 button{white-space:nowrap}
+}
+@media (min-width:1280px) and (max-width:1499.98px){
+  /* Chhota laptop: subtitle chhupao, nav ko jagah do */
+  header>div>div:first-child p{display:none}
+  .nav-btn{padding:6px 7px;font-size:12.5px}
+  .nav-btn svg{display:none}
+}
