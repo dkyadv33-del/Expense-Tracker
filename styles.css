@@ -456,3 +456,28 @@ body::before, body::after { animation: none !important; filter: blur(40px); }
   .nav-btn{padding:6px 7px;font-size:12.5px}
   .nav-btn svg{display:none}
 }
+
+/* ============================================================
+   HEADER OVERLAP FIX — v20270102j (2027-01-02)
+   Pichla fix adhoora tha: nav justify-center + buttons fixed
+   width se dono taraf overflow karke logo aur right buttons
+   par chadh raha tha. Ab logo/right apni jagah pakki, nav
+   beech ki jagah me hi rahega, jagah kam ho to khud scroll
+   hoga — overlap kabhi nahi. Phone (<1280px) nahi chhua.
+   ============================================================ */
+@media (min-width:1280px){
+  header>div{flex-wrap:nowrap}
+  header>div>div:first-child{flex:0 0 auto;min-width:max-content}
+  header>div>div:last-child{flex:0 0 auto}
+  header nav[aria-label="Main desktop"]{
+    flex:1 1 auto;min-width:0;max-width:100%;
+    overflow-x:auto;overflow-y:hidden;
+    justify-content:flex-start;justify-content:safe center;
+    scrollbar-width:none;-ms-overflow-style:none;
+  }
+  header nav[aria-label="Main desktop"]::-webkit-scrollbar{display:none}
+}
+@media (min-width:1280px) and (max-width:1599.98px){
+  .nav-btn svg{display:none}
+  .nav-btn{padding:6px 8px;font-size:12.5px}
+}
